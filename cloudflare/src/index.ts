@@ -389,10 +389,15 @@ type Responder = (texto: string) => Promise<void>;
  * encolar o explicar. El Worker nunca interpreta la solicitud; eso lo hace el
  * agente, probado en frío.
  */
-async function atenderMensaje(env: Env, canal: 'telegram' | 'whatsapp', identificador: string, texto: string, responder: Responder): Promise<void> {
+/**
+ * Devuelve true cuando el mensaje quedó atendido (encolado, o explicado a quien
+ * escribió) y false solo cuando no se pudo encolar: en ese caso un reintento
+ * de entrega del canal debe volver a intentarlo, no descartarse.
+ */
+async function atenderMensaje(env: Env, canal: 'telegram' | 'whatsapp', identificador: string, texto: string, responder: Responder): Promise<boolean> {
   // Remitentes desconocidos se ignoran en silencio (sin filtrar información).
   const remitente = await resolverRemitente(env, canal, identificador);
-  if (!remitente) return;
+  if (!remitente) return true;
 
   if (esSolicitud(texto)) {
     let usuarioId: number | null = null;
@@ -402,12 +407,12 @@ async function atenderMensaje(env: Env, canal: 'telegram' | 'whatsapp', identifi
       usuarioId = remitente.id;
       if (remitente.empresas.length === 0) {
         await responder('No tienes empresas asignadas para pedir facturas. Pide a CTA que te agregue como SOLICITANTE.');
-        return;
+        return true;
       }
       const eleccion = elegirEmpresa(texto, remitente.empresas);
       if ('error' in eleccion) {
         await responder(eleccion.error);
-        return;
+        return true;
       }
       empresaId = eleccion.empresa;
       textoSolicitud = eleccion.texto;
@@ -426,15 +431,17 @@ async function atenderMensaje(env: Env, canal: 'telegram' | 'whatsapp', identifi
       // describe el esquema y la infraestructura, y al usuario no le sirve.
       console.error(`${canal}-webhook: no se pudo registrar la solicitud`, (e as Error).message);
       await responder('⚠️ No pude registrar la solicitud. Inténtalo de nuevo en unos minutos; si persiste, avisa a CTA.');
+      return false;
     }
-    return;
+    return true;
   }
 
   if (texto === '/start' || texto === '/ayuda' || texto === '/help') {
     await responder(AYUDA);
-    return;
+    return true;
   }
   await responder(`No entendí ese mensaje.\n\n${AYUDA}`);
+  return true;
 }
 
 async function telegramWebhook(req: Request, env: Env): Promise<Response> {
@@ -494,8 +501,20 @@ interface MensajeWhatsApp {
  */
 async function mensajeYaVisto(env: Env, wamid: string | undefined): Promise<boolean> {
   if (!wamid) return false;
-  const r = await env.DB.prepare('INSERT OR IGNORE INTO mensajes_whatsapp (wamid) VALUES (?)').bind(wamid).run();
-  return r.meta.changes === 0;
+  const fila = await env.DB.prepare('SELECT 1 AS visto FROM mensajes_whatsapp WHERE wamid = ?').bind(wamid).first();
+  return fila !== null;
+}
+
+/**
+ * Se marca DESPUÉS de atender, y solo si quedó atendido: marcar antes dejaba
+ * la solicitud perdida para siempre cuando el encolado fallaba, porque el
+ * reintento de Meta se descartaba como repetido. Entre consultar y marcar
+ * puede colarse una entrega simultánea: eso produce a lo más una solicitud
+ * duplicada (que igual exige aprobación), nunca una perdida.
+ */
+async function marcarMensajeVisto(env: Env, wamid: string | undefined): Promise<void> {
+  if (!wamid) return;
+  await env.DB.prepare('INSERT OR IGNORE INTO mensajes_whatsapp (wamid) VALUES (?)').bind(wamid).run();
 }
 
 function mensajesDe(cuerpo: unknown): MensajeWhatsApp[] {
@@ -531,9 +550,10 @@ async function whatsappWebhook(req: Request, env: Env): Promise<Response> {
     const responder: Responder = (t) => responderWhatsApp(env, numero, t);
     if (m.type !== 'text' || !m.text?.body?.trim()) {
       if (await resolverRemitente(env, 'whatsapp', numero)) await responder('Solo entiendo mensajes de texto: escríbeme la factura que necesitas.');
+      await marcarMensajeVisto(env, m.id);
       continue;
     }
-    await atenderMensaje(env, 'whatsapp', numero, m.text.body.trim(), responder);
+    if (await atenderMensaje(env, 'whatsapp', numero, m.text.body.trim(), responder)) await marcarMensajeVisto(env, m.id);
   }
   return new Response('ok');
 }

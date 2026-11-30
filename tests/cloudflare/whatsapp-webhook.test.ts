@@ -102,6 +102,21 @@ describe('Worker /whatsapp-webhook', () => {
     expect(cf.db.prepare('SELECT count(*) AS n FROM solicitudes_facturas').get()).toEqual({ n: 2 });
   });
 
+  it('si el encolado falla, el reintento de Meta con el mismo wamid vuelve a intentarlo (no se pierde)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')));
+    const cf = crearCloudflareFalso(ENV);
+    sembrar(cf.db);
+    const texto = 'EMP-001: /factura CLI-022 250000 Asesoría';
+    // Primer intento: la tabla de solicitudes no acepta la fila (simula un fallo de D1).
+    cf.db.exec('ALTER TABLE solicitudes_facturas RENAME TO solicitudes_facturas_rota');
+    expect((await post(cf, mensaje('56911112222', texto, 'text', 'wamid.fallo'))).status).toBe(200);
+    expect(cf.db.prepare('SELECT count(*) AS n FROM mensajes_whatsapp').get()).toEqual({ n: 0 });
+    cf.db.exec('ALTER TABLE solicitudes_facturas_rota RENAME TO solicitudes_facturas');
+    expect((await post(cf, mensaje('56911112222', texto, 'text', 'wamid.fallo'))).status).toBe(200);
+    expect(cf.db.prepare('SELECT count(*) AS n FROM solicitudes_facturas').get()).toEqual({ n: 1 });
+    expect(cf.db.prepare('SELECT count(*) AS n FROM mensajes_whatsapp').get()).toEqual({ n: 1 });
+  });
+
   it('sin WHATSAPP_APP_SECRET configurado, el webhook no acepta POSTs', async () => {
     const cf = crearCloudflareFalso({ WHATSAPP_VERIFY_TOKEN: 'v' });
     expect((await post(cf, mensaje('56911112222', 'factura por 1000'))).status).toBe(401);
