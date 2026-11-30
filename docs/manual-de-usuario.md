@@ -46,17 +46,17 @@ uno pide la clave dos veces; **no se ve nada mientras escribes** (es normal):
 
 ```bash
 # Clave tributaria del SII (con la que entras a sii.cl):
-security add-generic-password -s agente-factura-sii -a EMP-001 -w
+security add-generic-password -s agente-factura-sii -a operador -w
 ```
 
 ```bash
 # Clave de firma del documento electrónico:
-security add-generic-password -s agente-factura-sii -a EMP-001-firma -w
+security add-generic-password -s agente-factura-sii -a operador-firma -w
 ```
 
-> `EMP-001` es el código de tu empresa emisora — debe ser **idéntico** al de la
-> columna `empresa_id` del Excel. Las claves quedan cifradas por macOS y nunca
-> se escriben en archivos.
+> Las dos claves son tuyas (de la persona que entra al SII), no de la
+> empresa: sirven para todas las empresas en las que estés autorizado. Quedan
+> cifradas por macOS y nunca se escriben en archivos.
 
 ### Paso 3. Instalar el navegador del agente
 
@@ -248,7 +248,7 @@ Terminal el folio y el estado `ENVIADA`.
 
 ### Paso 3. Verificar (opcional)
 
-- PDF: `cliente/<nombre_carpeta>/<AAAA>/<MM>/Factura_<folio>_..._.pdf`
+- PDF: `cliente/<empresa_id>/<nombre_carpeta>/<AAAA>/<MM>/Factura_<folio>_..._.pdf`
 - Excel: la fila en `tblFacturas` con folio, estado y fecha de envío.
 
 ---

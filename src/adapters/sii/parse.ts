@@ -1,4 +1,6 @@
 // src/adapters/sii/parse.ts
+import { normalizarRut } from '../../domain/rut.js';
+
 export { parseMontoChileno } from '../uf/uf-provider.js';
 
 export interface TotalesSii {
@@ -44,4 +46,15 @@ export function extraerFolio(texto: string, html = ''): string | null {
     if (m) return m[1] as string;
   }
   return null;
+}
+
+/**
+ * RUT del emisor en el formulario mipeGenFacEx. No está en un input: va en el
+ * encabezado ("Empresa: 77.859.563-K", evidencia 2026-07-20). Es la
+ * comprobación fuerte de que el formulario es de la empresa del payload; la
+ * razón social sola no basta ("SERVICIOS ATLAS" calza con "SERVICIOS ATLAS SPA").
+ */
+export function extraerRutEmisor(textoPagina: string): string | null {
+  const m = /Empresa\s*:\s*(\d{1,2}\.?\d{3}\.?\d{3}\s?-\s?[\dkK])/i.exec(textoPagina);
+  return m ? normalizarRut(m[1] as string) : null;
 }

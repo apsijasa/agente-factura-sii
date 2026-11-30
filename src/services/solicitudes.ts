@@ -209,7 +209,7 @@ export function siguienteClienteId(existentes: string[]): string {
 
 /**
  * Nombre de carpeta para los PDFs del cliente. Va a parar a la clave de R2
- * (`facturas/<carpeta>/AAAA/MM/...`), y el Worker rechaza claves con '/' o
+ * (`facturas/<empresa>/<carpeta>/AAAA/MM/...`), y el Worker rechaza claves con '/' o
  * '..' — una razón social sin sanear haría fallar la subida justo después de
  * tener folio, que es el peor momento para fallar.
  */

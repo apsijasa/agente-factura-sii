@@ -62,6 +62,20 @@ const fechaIso = z
   .refine(esFechaDeCalendario, 'Fecha inexistente en el calendario');
 const idNoVacio = z.string().trim().min(1);
 
+/**
+ * El empresa_id entra en rutas de PDF, claves de R2 y carpetas de evidencia.
+ * Se exige un identificador plano (EMP-001) en el borde: sanearlo después
+ * haría que "E/1" y "E1" compartieran carpeta y se pisaran los PDFs.
+ */
+const RE_EMPRESA_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+export function esEmpresaIdValido(valor: string): boolean {
+  return RE_EMPRESA_ID.test(valor);
+}
+const idEmpresa = z
+  .string()
+  .trim()
+  .refine(esEmpresaIdValido, 'empresa_id solo admite letras, números, guion y guion bajo (ej. EMP-001)');
+
 const celdaNumerica = z.union([
   z.number(),
   z.string().trim().min(1, 'Celda numérica vacía'),
@@ -69,7 +83,7 @@ const celdaNumerica = z.union([
 const numeroDeCelda = (esquema: z.ZodNumber) => celdaNumerica.pipe(z.coerce.number()).pipe(esquema);
 
 export const esquemaEmpresa = z.object({
-  empresa_id: idNoVacio,
+  empresa_id: idEmpresa,
   rut_emisor: rutValidado,
   razon_social: idNoVacio,
   email_remitente: correo,
@@ -95,7 +109,7 @@ export const esquemaCliente = z.object({
 export const esquemaCobro = z
   .object({
     cobro_id: idNoVacio,
-    empresa_id: idNoVacio,
+    empresa_id: idEmpresa,
     cliente_id: idNoVacio,
     descripcion_servicio: idNoVacio,
     moneda: z.enum(['CLP', 'UF']),

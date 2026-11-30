@@ -18,24 +18,26 @@ const filasClientes = [
   { cliente_id: 'CLI-022', razon_social: 'SOCIEDAD PM SPA', nombre_carpeta: 'SOCIEDAD PM', rut_cliente: '78.264.318-5', email_facturacion: 'pm@cliente.cl', giro: 'Servicios', direccion: 'Calle 1', comuna: 'Las Condes', ciudad: 'Santiago', activo: 'TRUE' },
 ];
 
-function repoFalso(solicitudes: SolicitudFactura[]) {
+type SolicitudPrueba = Omit<SolicitudFactura, 'empresa_id'> & { empresa_id?: string | null };
+
+function repoFalso(solicitudes: SolicitudPrueba[]) {
   const procesadas: { id: number; facturaId: string }[] = [];
   const rechazadas: { id: number; error: string }[] = [];
   const repo: RepoSolicitudes = {
-    pendientes: async () => solicitudes,
+    pendientes: async () => solicitudes.map((s) => ({ empresa_id: null, ...s })),
     marcarProcesada: async (id, facturaId) => void procesadas.push({ id, facturaId }),
     marcarRechazada: async (id, error) => void rechazadas.push({ id, error }),
   };
   return { repo, procesadas, rechazadas };
 }
 
-function depsSolicitudes(): Dependencias {
+function depsSolicitudes(empresas = filasEmpresas): Dependencias {
   const store = new AuditStore(':memory:');
   return {
     store,
     excel: {
       leerTabla: vi.fn(async (nombre: string) =>
-        nombre === 'tblEmpresas' ? filasEmpresas : nombre === 'tblClientes' ? filasClientes : []),
+        nombre === 'tblEmpresas' ? empresas : nombre === 'tblClientes' ? filasClientes : []),
       agregarFilaFacturas: vi.fn(async () => undefined),
       agregarFilaClientes: vi.fn(async () => undefined),
       actualizarFilaFacturas: vi.fn(async () => undefined),
@@ -48,7 +50,7 @@ function depsSolicitudes(): Dependencias {
     sii: { abrirYPreparar: vi.fn(), extraerPreview: vi.fn(), emitirUnaVez: vi.fn(), consultarDocumentosEmitidos: vi.fn(), cerrar: vi.fn() } as never,
     correo: { enviarFactura: vi.fn(async () => undefined) } as never,
     aprobacion: new AprobacionRemota(store),
-    clasificaciones: { E1: { tipoVenta: 'Del Giro', tipoCompra: 'Del Giro' } },
+    clasificaciones: { E1: { tipoVenta: 'Del Giro', tipoCompra: 'Del Giro' }, E2: { tipoVenta: 'Del Giro', tipoCompra: 'Del Giro', ciudadEmisor: 'Valparaíso' } },
     pdfs: new AlmacenPdfLocal(mkdtempSync(join(tmpdir(), 'clientes-'))),
     hoy: () => '2026-07-26',
   };
@@ -371,5 +373,65 @@ describe('ejecutarProcesarSolicitudes con lenguaje natural', () => {
     expect(r.rechazadas).toEqual([32]);
     expect(rechazadas[0]?.error).toMatch(/me falta/i);
     expect(mensajes[0]).toMatch(/rut/i);
+  });
+});
+
+// Multi-emisor: con una sola empresa activa la solicitud es de esa; con
+// varias, tiene que venir con empresa_id (lo pone el canal según el usuario).
+describe('ejecutarProcesarSolicitudes con varias empresas', () => {
+  const dosEmpresas = [
+    ...filasEmpresas,
+    { empresa_id: 'E2', rut_emisor: '76.543.210-3', razon_social: 'Segunda SpA', email_remitente: 'f@e2.cl', email_copia: 'c@e2.cl', activo: 'TRUE' },
+  ];
+
+  it('sin empresa_id y con dos empresas activas, rechaza pidiendo la empresa', async () => {
+    const deps = depsSolicitudes(dosEmpresas);
+    const { repo, rechazadas } = repoFalso([{ id: 41, chat_id: '1', texto: '/factura CLI-022 100000 Servicio' }]);
+    const { canal } = canalColector();
+
+    const r = await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    expect(r.rechazadas).toEqual([41]);
+    expect(rechazadas[0]?.error).toMatch(/empresa/i);
+    expect(await deps.store.listarFacturaIds()).toEqual([]);
+  });
+
+  it('con empresa_id usa esa empresa: su RUT, su clasificación y su ciudad en el payload', async () => {
+    const deps = depsSolicitudes(dosEmpresas);
+    const { repo } = repoFalso([{ id: 42, chat_id: '1', texto: '/factura CLI-022 100000 Servicio', empresa_id: 'E2' }]);
+    const { canal } = canalColector();
+
+    const r = await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    const clave = 'PUNTUAL:E2:CLI-022:2026-07-26:42';
+    expect(r.procesadas).toEqual([clave]);
+    const payload = JSON.parse((await deps.store.obtenerFactura(clave))!.payload_json) as {
+      empresa_id: string; rut_emisor: string; ciudad_emisor: string | null; remitente: string;
+    };
+    expect(payload).toMatchObject({ empresa_id: 'E2', rut_emisor: '76543210-3', ciudad_emisor: 'Valparaíso', remitente: 'f@e2.cl' });
+  });
+
+  it('con empresa ambigua no da de alta al cliente nuevo: la empresa se resuelve antes', async () => {
+    const deps = depsSolicitudes(dosEmpresas);
+    const { repo, rechazadas } = repoFalso([
+      { id: 44, chat_id: '1', texto: '/factura 78123456-7 pagos@fulano.cl "Fulano SpA" 1000 Servicio' },
+    ]);
+    const { canal } = canalColector();
+
+    const r = await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    expect(r.rechazadas).toEqual([44]);
+    expect(rechazadas[0]?.error).toMatch(/empresa/i);
+    expect(deps.excel.agregarFilaClientes as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
+  });
+
+  it('una empresa_id inexistente o inactiva se rechaza', async () => {
+    const deps = depsSolicitudes(dosEmpresas);
+    const { repo, rechazadas } = repoFalso([{ id: 43, chat_id: '1', texto: '/factura CLI-022 100000 Servicio', empresa_id: 'E9' }]);
+    const { canal } = canalColector();
+
+    await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    expect(rechazadas[0]?.error).toMatch(/E9/);
   });
 });

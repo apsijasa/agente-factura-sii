@@ -1,6 +1,7 @@
 // tests/domain/validacion.test.ts
 import { describe, expect, it } from 'vitest';
 import {
+  esEmpresaIdValido,
   esquemaCliente,
   esquemaCobro,
   esquemaEmpresa,
@@ -125,5 +126,22 @@ describe('esquemaCobro', () => {
   it('sigue aceptando "0" explícito en dias_vencimiento para CONTADO', () => {
     const c = esquemaCobro.parse({ ...cobroOk, dias_vencimiento: '0' });
     expect(c.dias_vencimiento).toBe(0);
+  });
+});
+
+// El empresa_id entra en rutas de PDF y carpetas de evidencia. Un saneamiento
+// que "arregle" E/1 o E..1 hace que dos empresas compartan carpeta y se pisen
+// los PDFs (revisión de Codex, 30-11-2026): se rechaza en el borde, no se arregla.
+describe('empresa_id', () => {
+  it('admite letras, números, guion y guion bajo', () => {
+    expect(esEmpresaIdValido('EMP-001')).toBe(true);
+    expect(esEmpresaIdValido('cta_2')).toBe(true);
+  });
+  it('rechaza separadores, puntos y espacios', () => {
+    for (const malo of ['E/1', 'E..1', 'E 1', '../E1', '', '.E1', 'E1.']) expect(esEmpresaIdValido(malo), malo).toBe(false);
+  });
+  it('los esquemas de empresa y cobro lo exigen', () => {
+    expect(() => esquemaEmpresa.parse({ ...empresaOk, empresa_id: 'E/1' })).toThrow(/empresa_id/);
+    expect(() => esquemaCobro.parse({ ...cobroOk, empresa_id: 'E..1' })).toThrow(/empresa_id/);
   });
 });

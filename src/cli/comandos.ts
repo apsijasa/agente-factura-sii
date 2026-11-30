@@ -2,7 +2,7 @@
 import { hashPayload } from '../domain/hash.js';
 import { agruparCobros } from '../domain/agrupacion.js';
 import { construirPayload, type ClasificacionEmisor } from '../domain/motor.js';
-import { esquemaCliente, esquemaCobro, esquemaEmpresa, type ClienteValidado } from '../domain/validacion.js';
+import { esquemaCliente, esquemaCobro, esquemaEmpresa, type ClienteValidado, type EmpresaValidada } from '../domain/validacion.js';
 import type { InvoicePayload } from '../domain/tipos.js';
 import type { ExcelAdapter } from '../adapters/excel/excel-adapter.js';
 import type { UfProvider } from '../adapters/uf/uf-provider.js';
@@ -111,7 +111,17 @@ async function reflejarErrorEnExcel(
 async function payloadDesdeStore(deps: Dependencias, facturaId: string): Promise<InvoicePayload> {
   const fila = await deps.store.obtenerFactura(facturaId);
   if (!fila) throw new Error(`Factura no encontrada: ${facturaId}`);
-  return JSON.parse(fila.payload_json) as InvoicePayload;
+  const payload = JSON.parse(fila.payload_json) as Partial<InvoicePayload>;
+  // Un payload guardado por una versión anterior conserva su hash y su
+  // aprobación, pero le faltan campos que el adapter necesita: no se emite a
+  // ciegas, se cancela y se vuelve a preparar (y a aprobar).
+  if (!('ciudad_emisor' in payload)) {
+    throw new Error(
+      `La factura ${facturaId} se preparó con una versión anterior del agente (sin ciudad_emisor); ` +
+        'cancélela con `cancel` y vuelva a prepararla para que se apruebe de nuevo.',
+    );
+  }
+  return payload as InvoicePayload;
 }
 
 export async function ejecutarPreviewSii(deps: Dependencias, facturaId: string): Promise<void> {
@@ -143,7 +153,7 @@ export async function ejecutarEmit(deps: Dependencias, facturaId: string): Promi
   }
 
   const carpeta = payload.nombre_carpeta;
-  const rutaPrevista = deps.pdfs.rutaPrevista(carpeta, payload.fecha_emision);
+  const rutaPrevista = deps.pdfs.rutaPrevista(payload.empresa_id, carpeta, payload.fecha_emision);
 
   await deps.sii.abrirYPreparar(payload);
   const preview = await deps.sii.extraerPreview(payload);
@@ -224,7 +234,7 @@ export async function ejecutarEmit(deps: Dependencias, facturaId: string): Promi
 
   let rutaFinal: string;
   try {
-    rutaFinal = await deps.pdfs.guardarFactura(carpeta, payload.fecha_emision, emision.folio, emision.pdf);
+    rutaFinal = await deps.pdfs.guardarFactura(payload.empresa_id, carpeta, payload.fecha_emision, emision.folio, emision.pdf);
   } catch (error) {
     await deps.store.registrarTransicion(facturaId, 'ERROR_REINTENTABLE', `PDF: ${(error as Error).message}`);
     await reflejarErrorEnExcel(deps, facturaId, { estado: 'ERROR_REINTENTABLE', folio_sii: emision.folio, error: (error as Error).message });
@@ -312,7 +322,7 @@ export async function ejecutarNotify(
       opciones.secreto,
     );
     const mensaje =
-      `${resumenAprobacion(payload, deps.pdfs.rutaPrevista(payload.nombre_carpeta, payload.fecha_emision))}\n\n` +
+      `${resumenAprobacion(payload, deps.pdfs.rutaPrevista(payload.empresa_id, payload.nombre_carpeta, payload.fecha_emision))}\n\n` +
       `Para APROBAR la emisión de esta factura abra este enlace y toque el botón:\n` +
       `${opciones.urlAprobacion}?token=${token}\n\n` +
       `Si NO corresponde emitirla, no haga nada: el enlace expira en ${opciones.vigenciaHoras} horas ` +
@@ -423,6 +433,28 @@ async function resolverOCrearReceptor(
 }
 
 /**
+ * Con una sola empresa activa, toda solicitud es de esa; con varias, la
+ * solicitud tiene que traer empresa_id (lo pone el canal según el usuario que
+ * escribe) y esa empresa debe existir y estar activa. Nunca se elige "la
+ * primera": una factura emitida por el emisor equivocado es un documento
+ * tributario real a nombre de otro.
+ */
+function empresaDeLaSolicitud(empresas: EmpresaValidada[], empresaId: string | null): EmpresaValidada {
+  const activas = empresas.filter((e) => e.activo);
+  if (empresaId) {
+    const elegida = activas.find((e) => e.empresa_id === empresaId);
+    if (!elegida) throw new Error(`La empresa ${empresaId} no existe o está inactiva en el maestro de empresas.`);
+    return elegida;
+  }
+  if (activas.length === 1) return activas[0] as EmpresaValidada;
+  if (activas.length === 0) throw new Error('No hay empresa activa en el maestro de empresas');
+  throw new Error(
+    `Hay ${activas.length} empresas activas (${activas.map((e) => e.empresa_id).join(', ')}) y la solicitud no indica ` +
+      'para cuál es; falta asociar al remitente con su empresa.',
+  );
+}
+
+/**
  * Facturas puntuales por Telegram: convierte cada solicitud NUEVA (un
  * `/factura …` o una frase en lenguaje natural) en una factura
  * PUNTUAL:<empresa>:<cliente>:<fecha>:<solicitud> en
@@ -460,6 +492,9 @@ export async function ejecutarProcesarSolicitudes(
         continue;
       }
       const parseada = interpretarSolicitud(solicitud.texto);
+      // La empresa se resuelve ANTES de dar de alta a nadie: una solicitud
+      // rechazada por empresa ambigua no debe dejar un cliente nuevo en el libro.
+      const empresa = empresaDeLaSolicitud(empresas, solicitud.empresa_id);
       const { cliente, creado } = await resolverOCrearReceptor(deps, clientes, parseada.receptor);
       if (creado) {
         // En memoria para que una /factura del mismo lote (al mismo RUT) lo vea.
@@ -467,8 +502,6 @@ export async function ejecutarProcesarSolicitudes(
         resultado.clientesCreados.push(cliente.cliente_id);
         logger.info({ clienteId: cliente.cliente_id, solicitud: solicitud.id }, 'cliente puntual dado de alta desde /factura');
       }
-      const empresa = empresas.find((e) => e.activo);
-      if (!empresa) throw new Error('No hay empresa activa en tblEmpresas');
       const clasificacion = deps.clasificaciones[empresa.empresa_id];
       if (!clasificacion) throw new Error(`Sin clasificación SII para ${empresa.empresa_id}`);
 

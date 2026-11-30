@@ -264,3 +264,24 @@ describe('ejecutarRetryEmail', () => {
     expect((deps.correo.enviarFactura as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
   });
 });
+
+// Los payload_json ya guardados no cambian solos: uno preparado antes de que
+// existiera ciudad_emisor conserva su hash y su aprobación, pero el adapter
+// no completaría la ciudad. Se exige volver a preparar en vez de emitir a ciegas.
+describe('payloads preparados por una versión anterior', () => {
+  it('emit se niega si el payload no trae ciudad_emisor', async () => {
+    const deps = dependenciasSimuladas();
+    await ejecutarPrepare(deps, '2026-07-05');
+    const fila = await deps.store.obtenerFactura('RECURRENT:E1:CL1:2026-07');
+    const viejo = JSON.parse(fila!.payload_json) as Record<string, unknown>;
+    delete viejo['ciudad_emisor'];
+    // Se recrea la fila como la habría dejado la versión anterior (mismo hash del JSON viejo).
+    const { hashPayload } = await import('../../src/domain/hash.js');
+    const store2 = new AuditStore(':memory:');
+    await store2.crearFactura(viejo as never, hashPayload(viejo as never));
+    await store2.registrarTransicion('RECURRENT:E1:CL1:2026-07', 'PENDIENTE_APROBACION', 'x');
+    const deps2 = { ...deps, store: store2 };
+    await expect(ejecutarEmit(deps2, 'RECURRENT:E1:CL1:2026-07')).rejects.toThrow(/versi[óo]n anterior/i);
+    expect((deps.sii.abrirYPreparar as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+  });
+});

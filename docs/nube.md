@@ -127,8 +127,8 @@ En el repo → Settings → Secrets and variables → Actions:
 | `SUPABASE_URL` | `https://ivhvatrfqkrrmnkdjctn.supabase.co` |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase → Settings → API keys → `service_role` |
 | `GRAPH_CLIENT_SECRET` | El client secret de Azure (paso 2) |
-| `SII_CLAVE` | La clave del SII de la empresa (la misma del llavero) |
-| `SII_CLAVE_FIRMA` | La clave de firma del DTE (la misma del llavero) |
+| `SII_CLAVE` | La clave del SII del operador (la persona que entra; la misma del llavero, cuenta `operador`) |
+| `SII_CLAVE_FIRMA` | La clave de firma del DTE del operador (la misma del llavero, cuenta `operador-firma`) |
 | `APPROVAL_SECRET` | El secreto del paso 1 |
 | `APPROVAL_URL` | `https://ivhvatrfqkrrmnkdjctn.supabase.co/functions/v1/aprobar` |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | Paso 3, opción Telegram (opcionales) |

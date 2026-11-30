@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline/promises';
 import { userInfo } from 'node:os';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { cargarConfig, type Config } from '../config/config.js';
-import { leerSecretoKeychain, obtenerOCrearClaveCifrado } from '../config/keychain.js';
+import { CUENTA_FIRMA_OPERADOR, CUENTA_OPERADOR, leerSecretoKeychain, obtenerOCrearClaveCifrado } from '../config/keychain.js';
 import { crearCachePluginCifrado } from '../adapters/graph/token-cache.js';
 import { normalizarRut } from '../domain/rut.js';
 import { preflight } from '../config/preflight.js';
@@ -91,7 +91,8 @@ type Readline = ReturnType<typeof createInterface>;
 export interface Entorno {
   deps: Dependencias;
   repo: FacturasRepository;
-  rutEmisor: string;
+  /** Cuenta del llavero con la clave del SII (la del operador, no la de un emisor). */
+  cuentaSii: string;
   graph: GraphClient;
   config: Config;
   rutaDatos: string;
@@ -158,10 +159,9 @@ export async function armarDependencias(): Promise<Entorno> {
     sii: new SiiAdapterPlaywright({
       dirEvidencia: join(rutaDatos, 'evidence'),
       timeoutMs: config.timeoutSiiMs,
-      ciudadEmisor: Object.values(config.emisores)[0]?.ciudadEmisor,
       rutOperador: config.rutOperador ? (normalizarRut(config.rutOperador) ?? undefined) : undefined,
-      leerSecreto: () => leerSecretoKeychain(Object.keys(config.emisores)[0] as string),
-      leerClaveFirma: () => leerSecretoKeychain(`${Object.keys(config.emisores)[0] as string}-firma`),
+      leerSecreto: () => leerSecretoKeychain(CUENTA_OPERADOR),
+      leerClaveFirma: () => leerSecretoKeychain(CUENTA_FIRMA_OPERADOR),
       headless: process.env.SII_HEADLESS === '1',
     }),
     correo: new MailService(graph, config.buzonPrincipal),
@@ -170,8 +170,7 @@ export async function armarDependencias(): Promise<Entorno> {
     pdfs,
     hoy: () => new Date().toISOString().slice(0, 10),
   };
-  const primerEmisor = Object.keys(config.emisores)[0] as string;
-  return { deps, repo: new FacturasRepository(store, excel), rutEmisor: primerEmisor, graph, config, rutaDatos, rl, appOnly, supabase, solicitudes };
+  return { deps, repo: new FacturasRepository(store, excel), cuentaSii: CUENTA_OPERADOR, graph, config, rutaDatos, rl, appOnly, supabase, solicitudes };
 }
 
 export interface OpcionesEntorno {
@@ -185,10 +184,10 @@ export async function conEntorno(
   opciones: OpcionesEntorno = {},
 ): Promise<void> {
   const entorno = await armarDependencias();
-  const { deps, repo, rutEmisor, graph, config, rutaDatos, rl, appOnly } = entorno;
+  const { deps, repo, cuentaSii, graph, config, rutaDatos, rl, appOnly } = entorno;
   try {
     await conBloqueo(rutaDatos, async () => {
-      const chequeo = await preflight(config, graph, rutEmisor, {
+      const chequeo = await preflight(config, graph, cuentaSii, {
         verificarGraph,
         appOnly,
         verificarRutaClientes: !esNube(),

@@ -82,6 +82,8 @@ export interface InvoicePayload {
   forma_pago: FormaPago;
   tipo_venta: string;
   tipo_compra: string;
+  /** El SII exige la ciudad del emisor y no siempre la precarga; viaja en el payload (y en el hash) porque es por empresa. */
+  ciudad_emisor: string | null;
   valor_uf: number | null;
   lineas: LineaFactura[];
   neto_clp: number;

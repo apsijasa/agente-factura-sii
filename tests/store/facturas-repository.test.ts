@@ -24,6 +24,7 @@ const payload: InvoicePayload = {
   forma_pago: 'CONTADO',
   tipo_venta: 'Del Giro',
   tipo_compra: 'Del Giro',
+  ciudad_emisor: null,
   valor_uf: 39418.53,
   lineas: [
     { cobro_id: 'C1', descripcion: 'A', moneda: 'UF', monto_neto_original: 33.5, cantidad: 1, precio_unitario_clp: 1320521, total_linea_clp: 1320521 },

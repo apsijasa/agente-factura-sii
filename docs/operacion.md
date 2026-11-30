@@ -43,7 +43,7 @@ Tres reglas generales:
 
 | Columna | Formato |
 |---|---|
-| `empresa_id` | Código estable (ej `EMP-001`); debe coincidir con las cuentas del llavero |
+| `empresa_id` | Código estable (ej `EMP-001`): solo letras, números, guion y guion bajo, porque nombra carpetas de PDF y evidencia |
 | `rut_emisor` | RUT válido con guion (`77.859.563-K`) |
 | `email_remitente` | Alias visible del correo de facturas |
 | `email_copia` | Quién recibe copia de cada factura |
@@ -117,10 +117,12 @@ existe ningún camino de vuelta hacia una nueva emisión.
 
 ## Dónde queda cada cosa
 
-- **PDFs**: `cliente/<nombre_carpeta>/<AAAA>/<MM>/Factura_<folio>_<carpeta>_<AAAA-MM>.pdf`
+- **PDFs**: `cliente/<empresa_id>/<nombre_carpeta>/<AAAA>/<MM>/Factura_<folio>_<carpeta>_<AAAA-MM>.pdf`
+  (los emitidos antes del 30-11-2026 están sin la carpeta de empresa; la ruta
+  auditada en `pdf_path` manda)
 - **Auditoría completa** (estados, aprobaciones, valor UF usado, intentos de
   correo): `.data/agente.sqlite`
 - **Espejo para lectura rápida**: `tblFacturas` en el Excel
-- **Evidencia de cada sesión SII**: `.data/evidence/`
-- **Secretos**: llavero de macOS (`agente-factura-sii`, cuentas `EMP-001`,
-  `EMP-001-firma`, `msal-cache-key`)
+- **Evidencia de cada sesión SII**: `.data/evidence/<empresa_id>/`
+- **Secretos**: llavero de macOS (`agente-factura-sii`, cuentas `operador`,
+  `operador-firma`, `msal-cache-key`)

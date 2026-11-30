@@ -148,16 +148,19 @@ programa
 programa
   .command('test-email')
   .description('Validación controlada: envía un correo [PRUEBA] desde el alias al buzón principal (no toca facturas ni el SII)')
-  .action(async () => {
+  .option('--empresa <empresa_id>', 'emisor cuyo alias se prueba (por omisión, la única activa)')
+  .action(async (opciones: { empresa?: string }) => {
     const config = await cargarConfig(RAIZ);
     const graph = new GraphClient(
       crearAutenticadorDeviceCode({ ...config, cachePlugin: cachePluginMsal(join(RAIZ, config.rutaDatos)) }),
     );
     const excel = new ExcelAdapter(graph, config);
     const { esquemaEmpresa } = await import('../domain/validacion.js');
-    const empresas = (await excel.leerTabla('tblEmpresas')).map((f) => esquemaEmpresa.parse(f));
-    const empresa = empresas.find((e) => e.activo);
-    if (!empresa) throw new Error('No hay empresa activa en tblEmpresas');
+    const activas = (await excel.leerTabla('tblEmpresas')).map((f) => esquemaEmpresa.parse(f)).filter((e) => e.activo);
+    const empresa = opciones.empresa ? activas.find((e) => e.empresa_id === opciones.empresa) : activas.length === 1 ? activas[0] : undefined;
+    if (!empresa) {
+      throw new Error(`Indique --empresa <empresa_id>; activas: ${activas.map((e) => e.empresa_id).join(', ') || 'ninguna'}`);
+    }
     const pdfPrueba = Buffer.from(
       '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Size 4/Root 1 0 R>>\n%%EOF\n',
     );

@@ -29,6 +29,9 @@ describe('esquemaConfig', () => {
     expect(() => esquemaConfig.parse({ ...configOk, emisores: { E1: { tipoVenta: 'Del Giro' } } })).toThrow();
     expect(() => esquemaConfig.parse({ ...configOk, emisores: {} })).toThrow(/emisor/i);
   });
+  it('las claves de emisores son empresa_id válidos', () => {
+    expect(() => esquemaConfig.parse({ ...configOk, emisores: { 'E/1': { tipoVenta: 'Del Giro', tipoCompra: 'Del Giro' } } })).toThrow(/empresa_id/);
+  });
 });
 
 // `init` grababa la ruta absoluta del repo, así que mover la carpeta rompía

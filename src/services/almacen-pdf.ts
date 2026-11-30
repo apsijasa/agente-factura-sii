@@ -2,7 +2,7 @@
 import { readFile } from 'node:fs/promises';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { ApiCloudflare } from '../store/api-cloudflare.js';
-import { guardarPdf, rutaFactura, sanitizarNombreCarpeta } from './storage.js';
+import { carpetaDeEmpresa, guardarPdf, rutaFactura, sanitizarNombreCarpeta } from './storage.js';
 
 export const PREFIJO_SUPABASE = 'supabase://facturas/';
 export const PREFIJO_R2 = 'r2://facturas/';
@@ -15,8 +15,8 @@ const BUCKET = 'facturas';
  * debe poder releerla meses después (retry-email desde otra máquina).
  */
 export interface AlmacenPdf {
-  rutaPrevista(carpeta: string, fechaEmision: string): string;
-  guardarFactura(carpeta: string, fechaEmision: string, folio: string, datos: Buffer): Promise<string>;
+  rutaPrevista(empresaId: string, carpeta: string, fechaEmision: string): string;
+  guardarFactura(empresaId: string, carpeta: string, fechaEmision: string, folio: string, datos: Buffer): Promise<string>;
   obtener(ruta: string): Promise<Buffer>;
 }
 
@@ -27,24 +27,28 @@ function validarPdf(datos: Buffer): void {
   }
 }
 
-function claveRelativa(carpeta: string, fechaEmision: string, folio: string): string {
+// Las claves llevan la empresa delante (`<empresa>/<carpeta>/AAAA/MM/...`):
+// dos emisores pueden tener un cliente con la misma carpeta. Las claves
+// históricas sin empresa siguen siendo válidas en obtener(): pdf_path manda.
+function claveRelativa(empresaId: string, carpeta: string, fechaEmision: string, folio: string): string {
+  const empresa = carpetaDeEmpresa(empresaId);
   const limpia = sanitizarNombreCarpeta(carpeta);
   if (!/^[A-Za-z0-9-]+$/.test(folio)) {
     throw new Error(`folio inválido: "${folio}" (solo se permite [A-Za-z0-9-])`);
   }
   const [anio, mes] = [fechaEmision.slice(0, 4), fechaEmision.slice(5, 7)];
-  return `${limpia}/${anio}/${mes}/Factura_${folio}_${limpia}_${anio}-${mes}.pdf`;
+  return `${empresa}/${limpia}/${anio}/${mes}/Factura_${folio}_${limpia}_${anio}-${mes}.pdf`;
 }
 
 export class AlmacenPdfLocal implements AlmacenPdf {
   constructor(private readonly raiz: string) {}
 
-  rutaPrevista(carpeta: string, fechaEmision: string): string {
-    return rutaFactura(this.raiz, carpeta, fechaEmision, 'PENDIENTE', carpeta);
+  rutaPrevista(empresaId: string, carpeta: string, fechaEmision: string): string {
+    return rutaFactura(this.raiz, empresaId, carpeta, fechaEmision, 'PENDIENTE', carpeta);
   }
 
-  async guardarFactura(carpeta: string, fechaEmision: string, folio: string, datos: Buffer): Promise<string> {
-    const destino = rutaFactura(this.raiz, carpeta, fechaEmision, folio, carpeta);
+  async guardarFactura(empresaId: string, carpeta: string, fechaEmision: string, folio: string, datos: Buffer): Promise<string> {
+    const destino = rutaFactura(this.raiz, empresaId, carpeta, fechaEmision, folio, carpeta);
     await guardarPdf(destino, datos);
     return destino;
   }
@@ -57,13 +61,13 @@ export class AlmacenPdfLocal implements AlmacenPdf {
 export class AlmacenPdfSupabase implements AlmacenPdf {
   constructor(private readonly sb: SupabaseClient) {}
 
-  rutaPrevista(carpeta: string, fechaEmision: string): string {
-    return `${PREFIJO_SUPABASE}${claveRelativa(carpeta, fechaEmision, 'PENDIENTE')}`;
+  rutaPrevista(empresaId: string, carpeta: string, fechaEmision: string): string {
+    return `${PREFIJO_SUPABASE}${claveRelativa(empresaId, carpeta, fechaEmision, 'PENDIENTE')}`;
   }
 
-  async guardarFactura(carpeta: string, fechaEmision: string, folio: string, datos: Buffer): Promise<string> {
+  async guardarFactura(empresaId: string, carpeta: string, fechaEmision: string, folio: string, datos: Buffer): Promise<string> {
     validarPdf(datos);
-    const clave = claveRelativa(carpeta, fechaEmision, folio);
+    const clave = claveRelativa(empresaId, carpeta, fechaEmision, folio);
     // upsert:false — un folio confirmado jamás se sobrescribe.
     const { error } = await this.sb.storage.from(BUCKET).upload(clave, datos, {
       contentType: 'application/pdf',
@@ -89,13 +93,13 @@ export class AlmacenPdfSupabase implements AlmacenPdf {
 export class AlmacenPdfR2 implements AlmacenPdf {
   constructor(private readonly api: ApiCloudflare) {}
 
-  rutaPrevista(carpeta: string, fechaEmision: string): string {
-    return `${PREFIJO_R2}${claveRelativa(carpeta, fechaEmision, 'PENDIENTE')}`;
+  rutaPrevista(empresaId: string, carpeta: string, fechaEmision: string): string {
+    return `${PREFIJO_R2}${claveRelativa(empresaId, carpeta, fechaEmision, 'PENDIENTE')}`;
   }
 
-  async guardarFactura(carpeta: string, fechaEmision: string, folio: string, datos: Buffer): Promise<string> {
+  async guardarFactura(empresaId: string, carpeta: string, fechaEmision: string, folio: string, datos: Buffer): Promise<string> {
     validarPdf(datos);
-    const clave = claveRelativa(carpeta, fechaEmision, folio);
+    const clave = claveRelativa(empresaId, carpeta, fechaEmision, folio);
     // El Worker rechaza (409) si la clave ya existe: un folio confirmado jamás se sobrescribe.
     await this.api.subirPdf(clave, datos);
     return `${PREFIJO_R2}${clave}`;

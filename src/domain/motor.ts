@@ -8,6 +8,7 @@ import { parsearDestinatarios } from './validacion.js';
 export interface ClasificacionEmisor {
   tipoVenta: string;
   tipoCompra: string;
+  ciudadEmisor?: string;
 }
 
 export function construirPayload(
@@ -68,6 +69,7 @@ export function construirPayload(
     forma_pago: primero.forma_pago,
     tipo_venta: clasificacion.tipoVenta,
     tipo_compra: clasificacion.tipoCompra,
+    ciudad_emisor: clasificacion.ciudadEmisor ?? null,
     valor_uf: requiereUf ? valorUf : null,
     lineas,
     neto_clp: totales.netoClp,

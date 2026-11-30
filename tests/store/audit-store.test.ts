@@ -22,6 +22,7 @@ const payload = {
   forma_pago: 'CONTADO',
   tipo_venta: 'Del Giro',
   tipo_compra: 'Del Giro',
+  ciudad_emisor: null,
   valor_uf: null,
   lineas: [
     {

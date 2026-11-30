@@ -26,7 +26,7 @@ export interface OpcionesPreflight {
 export async function preflight(
   config: Config,
   graph: IGraphClient,
-  rutEmisor: string,
+  cuentaSii: string,
   opciones: OpcionesPreflight,
 ): Promise<ResultadoPreflight> {
   const fallas: string[] = [];
@@ -47,7 +47,7 @@ export async function preflight(
 
   if (opciones.verificarSecretoSii ?? true) {
     try {
-      await leerSecreto(rutEmisor);
+      await leerSecreto(cuentaSii);
     } catch (e) {
       fallas.push((e as Error).message);
     }

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { esRutValido } from '../domain/rut.js';
+import { esEmpresaIdValido } from '../domain/validacion.js';
 
 export const esquemaConfig = z.object({
   tenantId: z.string().min(1),
@@ -33,7 +34,8 @@ export const esquemaConfig = z.object({
         ciudadEmisor: z.string().optional(),
       }),
     )
-    .refine((e) => Object.keys(e).length > 0, 'Debe configurarse al menos un emisor'),
+    .refine((e) => Object.keys(e).length > 0, 'Debe configurarse al menos un emisor')
+    .refine((e) => Object.keys(e).every(esEmpresaIdValido), 'Las claves de emisores deben ser empresa_id válidos (letras, números, guion y guion bajo)'),
 });
 
 type ConfigArchivo = z.output<typeof esquemaConfig>;

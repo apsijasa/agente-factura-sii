@@ -141,7 +141,7 @@ describe('Worker /telegram-webhook', () => {
     await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo('/factura intruso', '99') });
     const solicitudes = new SolicitudesCloudflare(cf.api);
     const pendientes = await solicitudes.pendientes();
-    expect(pendientes).toEqual([{ id: 1, chat_id: '42', texto: '/factura CLI-022 250000 Asesoría' }]);
+    expect(pendientes).toEqual([{ id: 1, chat_id: '42', texto: '/factura CLI-022 250000 Asesoría', empresa_id: null }]);
     expect(telegram).toHaveBeenCalledTimes(1); // solo responde al chat autorizado
 
     await solicitudes.marcarProcesada(1, 'PUNTUAL:X');
@@ -161,7 +161,7 @@ describe('Worker /telegram-webhook', () => {
     await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo('hola, ¿cómo estás?') });
 
     const pendientes = await new SolicitudesCloudflare(cf.api).pendientes();
-    expect(pendientes).toEqual([{ id: 1, chat_id: '42', texto: frase }]);
+    expect(pendientes).toEqual([{ id: 1, chat_id: '42', texto: frase, empresa_id: null }]);
     const respuestas = telegram.mock.calls.map((c) => JSON.parse((c as unknown as [string, { body: string }])[1].body).text as string);
     expect(respuestas[0]).toContain('Solicitud recibida');
     expect(respuestas[1]).toContain('No entendí');
@@ -189,7 +189,7 @@ describe('Worker /telegram-webhook', () => {
     await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo(alta) });
 
     const pendientes = await new SolicitudesCloudflare(cf.api).pendientes();
-    expect(pendientes).toEqual([{ id: 1, chat_id: '42', texto: alta }]);
+    expect(pendientes).toEqual([{ id: 1, chat_id: '42', texto: alta, empresa_id: null }]);
     // El Worker no interpreta el comando: solo lo encola. Toda la validación
     // (RUT, correo, duplicados) vive en el agente, probada en frío.
     const [, init] = telegram.mock.calls[0] as unknown as [string, { body: string }];
@@ -262,10 +262,10 @@ describe('AlmacenPdfR2', () => {
   it('sube con la clave relativa, devuelve r2:// y jamás sobrescribe un folio', async () => {
     const { api, objetos } = crearCloudflareFalso();
     const almacen = new AlmacenPdfR2(api);
-    const ruta = await almacen.guardarFactura('NCA', '2026-07-24', '35', PDF);
-    expect(ruta).toBe(`${PREFIJO_R2}NCA/2026/07/Factura_35_NCA_2026-07.pdf`);
-    expect(objetos.get('NCA/2026/07/Factura_35_NCA_2026-07.pdf')?.equals(PDF)).toBe(true);
-    await expect(almacen.guardarFactura('NCA', '2026-07-24', '35', PDF)).rejects.toBeInstanceOf(ErrorApiCloudflare);
+    const ruta = await almacen.guardarFactura('E1', 'NCA', '2026-07-24', '35', PDF);
+    expect(ruta).toBe(`${PREFIJO_R2}E1/NCA/2026/07/Factura_35_NCA_2026-07.pdf`);
+    expect(objetos.get('E1/NCA/2026/07/Factura_35_NCA_2026-07.pdf')?.equals(PDF)).toBe(true);
+    await expect(almacen.guardarFactura('E1', 'NCA', '2026-07-24', '35', PDF)).rejects.toBeInstanceOf(ErrorApiCloudflare);
   });
 
   // Antes el Worker hacía `head` y luego `put`: entre ambos, otro escritor
@@ -276,10 +276,10 @@ describe('AlmacenPdfR2', () => {
     const cf = crearCloudflareFalso();
     const head = vi.spyOn(cf.env.PDFS, 'head').mockResolvedValue(null);
     const almacen = new AlmacenPdfR2(cf.api);
-    await almacen.guardarFactura('NCA', '2026-07-24', '35', PDF);
+    await almacen.guardarFactura('E1', 'NCA', '2026-07-24', '35', PDF);
     const otro = Buffer.from('%PDF-1.4\n%otro\n%%EOF\n');
-    await expect(almacen.guardarFactura('NCA', '2026-07-24', '35', otro)).rejects.toMatchObject({ estado: 409, codigo: 'YA_EXISTE' });
-    expect(cf.objetos.get('NCA/2026/07/Factura_35_NCA_2026-07.pdf')?.equals(PDF)).toBe(true);
+    await expect(almacen.guardarFactura('E1', 'NCA', '2026-07-24', '35', otro)).rejects.toMatchObject({ estado: 409, codigo: 'YA_EXISTE' });
+    expect(cf.objetos.get('E1/NCA/2026/07/Factura_35_NCA_2026-07.pdf')?.equals(PDF)).toBe(true);
     expect(head).not.toHaveBeenCalled();
   });
 
@@ -293,7 +293,7 @@ describe('AlmacenPdfR2', () => {
 
   it('rechaza contenido que no es PDF antes de subirlo', async () => {
     const { api, objetos } = crearCloudflareFalso();
-    await expect(new AlmacenPdfR2(api).guardarFactura('NCA', '2026-07-24', '35', Buffer.from('hola'))).rejects.toThrow('no es un PDF');
+    await expect(new AlmacenPdfR2(api).guardarFactura('E1', 'NCA', '2026-07-24', '35', Buffer.from('hola'))).rejects.toThrow('no es un PDF');
     expect(objetos.size).toBe(0);
   });
 });

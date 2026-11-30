@@ -19,16 +19,20 @@ Dos secretos, ambos en el llavero de macOS (nunca en archivos):
 
 ```bash
 # Clave tributaria (con la que se entra a sii.cl — la de la persona natural):
-security add-generic-password -s agente-factura-sii -a <empresa_id> -w
+security add-generic-password -s agente-factura-sii -a operador -w
 
 # Clave de firma del documento electrónico (la que pide la pantalla
 # "Firma de Documento Electronico" al emitir):
-security add-generic-password -s agente-factura-sii -a <empresa_id>-firma -w
+security add-generic-password -s agente-factura-sii -a operador-firma -w
 ```
 
 Cada comando pide el valor de forma interactiva (no se ve al escribir y no
-queda en el historial). El `<empresa_id>` debe ser el mismo de `tblEmpresas`
-(ej: `EMP-001`). Rotar cualquier clave que se haya compartido por chat o correo.
+queda en el historial). Las dos claves son de la **persona** que entra al SII
+(`rutOperador` en la configuración), usuario autorizado en cada empresa
+emisora: hay una sola de cada una, sin importar cuántas empresas se facturen.
+Hasta el 30-11-2026 la cuenta era el `empresa_id` del único emisor (`EMP-001`);
+si vienes de ahí, vuelve a guardarlas con las cuentas de arriba. Rotar cualquier
+clave que se haya compartido por chat o correo.
 
 ## 3. Certificado digital
 
@@ -83,7 +87,7 @@ toolchain de Xcode.
    y el parser UF contra las páginas reales.
 3. Prueba de correo redirigida al buzón principal con asunto `[PRUEBA]`.
 4. Una única emisión real con `emit`, seleccionada y aprobada por el usuario.
-5. Revisar folio, PDF en `cliente/<carpeta>/<AAAA>/<MM>/`, correo, SQLite y Excel.
+5. Revisar folio, PDF en `cliente/<empresa_id>/<carpeta>/<AAAA>/<MM>/`, correo, SQLite y Excel.
 
 ## 8. Autonomía completa en el SII (opcional, recomendado)
 

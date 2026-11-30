@@ -24,7 +24,7 @@ páginas reales.
 6. Muestra el resumen y espera la aprobación humana: el texto exacto
    `APROBAR <factura_id>`. **Este paso nunca se automatiza.**
 7. Firma el documento (clave de firma desde el llavero), captura el folio,
-   descarga el PDF y lo archiva en `cliente/<carpeta>/<AAAA>/<MM>/`.
+   descarga el PDF y lo archiva en `cliente/<empresa_id>/<carpeta>/<AAAA>/<MM>/`.
 8. Envía el PDF por correo al cliente (con copia configurada) desde el alias.
 9. Registra cada transición en SQLite y refleja el resultado en `tblFacturas`.
 
@@ -62,8 +62,9 @@ Todos se ejecutan desde la carpeta del proyecto. Documentación:
   puede volver a emitirla. Un folio confirmado nunca se pierde, aunque falle la
   descarga del PDF o el correo.
 - **Secretos solo en el llavero de macOS**: clave del SII (cuenta
-  `<empresa_id>`), clave de firma (cuenta `<empresa_id>-firma`) y la llave del
-  cache de tokens Microsoft (`msal-cache-key`). Nada en código, Excel, Git ni
+  `operador`), clave de firma (cuenta `operador-firma`) y la llave del
+  cache de tokens Microsoft (`msal-cache-key`). Son de la persona que entra
+  al SII, usuario autorizado en cada empresa emisora. Nada en código, Excel, Git ni
   logs (logger con redacción de RUTs, correos y tokens).
 - El navegador del SII es **visible**: cualquier verificación extraordinaria
   del portal (captcha, segundo factor) la resuelve el operador; el agente no

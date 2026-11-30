@@ -76,3 +76,16 @@ describe('construirPayload', () => {
     expect(p.fecha_vencimiento).toBe('2026-08-04');
   });
 });
+
+// Multi-emisor: la ciudad del emisor viaja en el payload (y entra al hash),
+// no en la configuración del adapter, que antes tomaba la del primer emisor.
+describe('construirPayload y la ciudad del emisor', () => {
+  it('copia ciudadEmisor de la clasificación al payload', () => {
+    const p = construirPayload(grupo, empresa, cliente, { ...clasificacion, ciudadEmisor: 'Santiago' }, 39418.53);
+    expect(p.ciudad_emisor).toBe('Santiago');
+  });
+
+  it('queda null cuando la clasificación no la trae', () => {
+    expect(construirPayload(grupo, empresa, cliente, clasificacion, 39418.53).ciudad_emisor).toBeNull();
+  });
+});

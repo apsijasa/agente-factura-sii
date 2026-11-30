@@ -1,6 +1,6 @@
 // src/adapters/sii/sii-adapter.ts
 import { chromium, type Browser, type Page } from 'playwright';
-import { compararTotales, extraerFolio, type TotalesSii } from './parse.js';
+import { compararTotales, extraerFolio, extraerRutEmisor, type TotalesSii } from './parse.js';
 import { SELECTORES } from './selectores.js';
 import { VigilanteFolio } from './vigilante-folio.js';
 import { conReintentoDeRed } from './reintento-red.js';
@@ -58,15 +58,16 @@ export class SiiAdapterPlaywright implements ISiiAdapter {
   private navegador: Browser | null = null;
   private pagina: Page | null = null;
   private ultimoDialogo: string | null = null;
+  // Empresa de la factura en curso: separa la evidencia por emisor.
+  private empresaActual = 'sin-empresa';
   // Folio visto pasar en cualquier navegación (el portal puede cerrar la
   // ventana solo, inmediatamente después de confirmar).
   private readonly vigilante = new VigilanteFolio();
 
   constructor(
     private readonly opciones: {
-      dirEvidencia: string; // .data/evidence
+      dirEvidencia: string; // .data/evidence (dentro, una carpeta por empresa_id)
       timeoutMs: number;
-      ciudadEmisor?: string;
       // Auto-login: RUT de la persona natural + lector de la clave del llavero.
       // La clave se obtiene al momento de usarla y nunca se registra en logs.
       rutOperador?: string;
@@ -159,8 +160,10 @@ export class SiiAdapterPlaywright implements ISiiAdapter {
     }
     // Pasar SIEMPRE por la selección de empresa (diseño §5: seleccionar el
     // emisor explícitamente). Nunca confiar en la empresa por defecto de la
-    // sesión: el operador puede representar a varias.
-    if (!/mipeSelEmpresa|mipeGenFacEx/i.test(pagina.url())) {
+    // sesión: el operador representa a varias. Si el portal manda directo al
+    // formulario, se vuelve al selector; si aun así no lo muestra, la
+    // verificación del RUT emisor en el formulario es la que decide.
+    if (!/mipeSelEmpresa/i.test(pagina.url())) {
       await pagina.goto(SELECTORES.urlEmisionFactura);
     }
     if (/mipeSelEmpresa/i.test(pagina.url())) {
@@ -176,6 +179,7 @@ export class SiiAdapterPlaywright implements ISiiAdapter {
   }
 
   async abrirYPreparar(payload: InvoicePayload): Promise<void> {
+    this.empresaActual = payload.empresa_id;
     const pagina = await this.paginaActiva();
     await this.cerrarVentanasDeLaFacturaAnterior();
     // El 26-10-2026 el portal cortó la conexión dos veces en mipeSelEmpresa.cgi
@@ -206,6 +210,16 @@ export class SiiAdapterPlaywright implements ISiiAdapter {
             `se esperaba "${emisorEsperado}". Verifique la selección de empresa.`,
         );
       }
+      // La razón social por inclusión no distingue "ATLAS" de "ATLAS SPA": el
+      // RUT del encabezado sí. Sin encabezado no se emite: con varios emisores
+      // no hay otra forma de saber de quién es el formulario.
+      const rutEnFormulario = extraerRutEmisor(await pagina.innerText('body').catch(() => ''));
+      if (rutEnFormulario !== payload.rut_emisor) {
+        throw new Error(
+          `El RUT del emisor en el formulario (${rutEnFormulario ?? 'no visible'}) no es el de la empresa ` +
+            `${payload.empresa_id} (${payload.rut_emisor}). Verifique la selección de empresa.`,
+        );
+      }
 
       // RUT receptor en cuerpo + DV; el blur dispara la búsqueda de datos del
       // receptor en el padrón del SII (razón social, giro, dirección).
@@ -229,8 +243,8 @@ export class SiiAdapterPlaywright implements ISiiAdapter {
       await completarSiVacio(SELECTORES.campoComunaReceptor, payload.comuna_cliente);
       await completarSiVacio(SELECTORES.campoCiudadReceptor, payload.ciudad_cliente);
       // Ciudad del emisor: el padrón suele dejarla vacía y el SII la exige.
-      if (this.opciones.ciudadEmisor) {
-        await completarSiVacio(SELECTORES.campoCiudadOrigen, this.opciones.ciudadEmisor);
+      if (payload.ciudad_emisor) {
+        await completarSiVacio(SELECTORES.campoCiudadOrigen, payload.ciudad_emisor);
       }
 
       await pagina.locator(SELECTORES.campoFechaEmision).fill(payload.fecha_emision);
@@ -350,9 +364,11 @@ export class SiiAdapterPlaywright implements ISiiAdapter {
   }
 
   private async guardarEvidencia(pagina: Page, prefijo: string): Promise<string> {
-    const base = `${this.opciones.dirEvidencia}/${prefijo}-${Date.now()}`;
+    const carpeta = `${this.opciones.dirEvidencia}/${this.empresaActual.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    await mkdir(carpeta, { recursive: true }).catch(() => undefined);
+    const base = `${carpeta}/${prefijo}-${Date.now()}`;
     await pagina.screenshot({ path: `${base}.png`, fullPage: true }).catch(() => undefined);
-    const { writeFile } = await import('node:fs/promises');
     await writeFile(`${base}.html`, await pagina.content()).catch(() => undefined);
     return base;
   }
@@ -377,10 +393,7 @@ export class SiiAdapterPlaywright implements ISiiAdapter {
       ivaClp: await leerMonto(SELECTORES.previewIva),
       totalClp: await leerMonto(SELECTORES.previewTotal),
     };
-    await pagina.screenshot({
-      path: `${this.opciones.dirEvidencia}/preview-${payload.factura_id.replaceAll(':', '_')}.png`,
-      fullPage: true,
-    });
+    await this.guardarEvidencia(pagina, `preview-${payload.factura_id.replaceAll(':', '_')}`);
     const comparacion = compararTotales(
       { netoClp: payload.neto_clp, ivaClp: payload.iva_clp, totalClp: payload.total_clp },
       totales,

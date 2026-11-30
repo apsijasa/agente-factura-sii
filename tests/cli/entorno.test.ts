@@ -120,6 +120,9 @@ describe('armarDependencias', () => {
       expect(entorno.deps.pdfs).toBeInstanceOf(AlmacenPdfR2);
       expect(entorno.solicitudes).toBeInstanceOf(SolicitudesCloudflare);
       expect(entorno.supabase).toBeNull();
+      // La clave del SII es de la persona que entra (usuario autorizado en
+      // cada empresa), no de un emisor: la cuenta del llavero ya no es EMP-1.
+      expect(entorno.cuentaSii).toBe('operador');
     } finally {
       await cerrar(entorno);
     }
@@ -139,7 +142,7 @@ describe('armarDependencias', () => {
       expect(entorno.deps.store).toBeInstanceOf(AuditStoreSupabase);
       expect(entorno.deps.pdfs).toBeInstanceOf(AlmacenPdfSupabase);
       expect(entorno.appOnly).toBe(true);
-      expect(entorno.rutEmisor).toBe('EMP-1');
+      expect(entorno.cuentaSii).toBe('operador');
     } finally {
       await cerrar(entorno);
     }

@@ -22,6 +22,7 @@ const payload: InvoicePayload = {
   forma_pago: 'CONTADO',
   tipo_venta: 'Del Giro',
   tipo_compra: 'Del Giro',
+  ciudad_emisor: null,
   valor_uf: 39418.53,
   lineas: [
     {

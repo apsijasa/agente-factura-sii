@@ -6,6 +6,14 @@ import { promisify } from 'node:util';
 const ejecutar = promisify(execFile);
 const SERVICIO = 'agente-factura-sii';
 const CUENTA_CLAVE_CACHE = 'msal-cache-key';
+/**
+ * La clave del SII y la de firma son de la PERSONA que entra al portal (el
+ * operador de CTA, usuario autorizado en cada empresa emisora), no de una
+ * empresa: hay una sola cuenta de cada una, independiente de cuántos emisores
+ * haya. Antes del 30-11-2026 la cuenta era el empresa_id del único emisor.
+ */
+export const CUENTA_OPERADOR = 'operador';
+export const CUENTA_FIRMA_OPERADOR = `${CUENTA_OPERADOR}-firma`;
 
 // En la nube (GitHub Actions) no hay llavero: los secretos llegan por
 // variables de entorno (GitHub Secrets) y tienen prioridad si están presentes.
@@ -16,7 +24,7 @@ function secretoDesdeEntorno(cuenta: string): string | undefined {
 }
 
 // La credencial se guarda una vez con:
-//   security add-generic-password -s agente-factura-sii -a <rut_emisor> -w
+//   security add-generic-password -s agente-factura-sii -a operador -w
 // (el flag -w sin valor pide la contraseña de forma interactiva, sin dejarla en el historial)
 export async function leerSecretoKeychain(cuenta: string): Promise<string> {
   const delEntorno = secretoDesdeEntorno(cuenta);
