@@ -4,7 +4,7 @@
 // "monto", "a nombre de") en cualquier orden, sin IA, y cuando falta algo
 // dice qué entendió y qué le falta.
 import { describe, expect, it } from 'vitest';
-import { interpretarSolicitud, interpretarSolicitudNatural } from '../../src/services/interprete-natural.js';
+import { interpretarSolicitud, interpretarSolicitudNatural, RechazoDeliberado } from '../../src/services/interprete-natural.js';
 
 describe('interpretarSolicitudNatural', () => {
   it('entiende la frase de referencia: rut, servicio, monto y correo', () => {
@@ -263,5 +263,18 @@ describe('interpretarSolicitud (despacho)', () => {
     const s = interpretarSolicitud('Hola, necesito una factura al rut 78123456-7 por el servicio de asesoría por un monto de 1000');
     expect(s.receptor.tipo).toBe('rut');
     expect(s.monto).toBe(1000);
+  });
+});
+
+describe('interpretarSolicitud con una solicitud estructurada (JSON del panel)', () => {
+  it('no interpreta nada: los campos van directo al esquema del dominio', () => {
+    const json = JSON.stringify({ receptor: { tipo: 'rut', rut: '78123456-7', email: 'pagos@fulano.cl', razonSocial: 'Fulano SpA' }, moneda: 'UF', monto: 33.5, glosa: 'asesoría al cliente' });
+    expect(interpretarSolicitud(json)).toEqual({
+      receptor: { tipo: 'rut', rut: '78123456-7', email: 'pagos@fulano.cl', razonSocial: 'Fulano SpA' }, moneda: 'UF', monto: 33.5, glosa: 'asesoría al cliente',
+    });
+  });
+  it('una estructurada inválida es un rechazo deliberado (Claude no la reabre)', () => {
+    expect(() => interpretarSolicitud('{"receptor":{"tipo":"rut","rut":"78123456-9","email":null,"razonSocial":"Fulano"},"moneda":"CLP","monto":1,"glosa":"asesoría"}'))
+      .toThrow(RechazoDeliberado);
   });
 });

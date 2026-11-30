@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { esRutValido, normalizarRut } from '../domain/rut.js';
 import { esCorreoValido, esquemaSolicitudPuntual } from '../domain/validacion.js';
 import type { Moneda, ReceptorSolicitado, SolicitudFacturaPuntual } from '../domain/tipos.js';
-import { parsearMonto, parsearSolicitudFactura } from './solicitudes.js';
+import { parsearMonto, parsearSolicitudEstructurada, parsearSolicitudFactura } from './solicitudes.js';
 
 /**
  * Un rechazo deliberado (monto negativo, moneda extranjera, total con IVA, más
@@ -335,8 +335,20 @@ export function interpretarSolicitudNatural(texto: string): SolicitudFacturaPunt
   }
 }
 
-/** `/factura …` conserva el parser estricto; cualquier otro texto es una frase. */
+/**
+ * `/factura …` conserva el parser estricto; un JSON es una solicitud
+ * estructurada (panel web) y no se interpreta; cualquier otro texto es una
+ * frase. Una estructurada inválida es un rechazo deliberado: Claude no la toca.
+ */
 export function interpretarSolicitud(texto: string): SolicitudFacturaPuntual {
   const limpio = texto.trim();
-  return limpio.startsWith('/factura') ? parsearSolicitudFactura(limpio) : interpretarSolicitudNatural(limpio);
+  if (limpio.startsWith('/factura')) return parsearSolicitudFactura(limpio);
+  if (limpio.startsWith('{')) {
+    try {
+      return parsearSolicitudEstructurada(limpio);
+    } catch (error) {
+      throw new RechazoDeliberado((error as Error).message);
+    }
+  }
+  return interpretarSolicitudNatural(limpio);
 }

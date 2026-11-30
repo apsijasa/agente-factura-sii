@@ -206,7 +206,7 @@ describe('Worker /telegram-webhook', () => {
     const cf = crearCloudflareFalso({ TELEGRAM_WEBHOOK_SECRET: 's3', TELEGRAM_CHAT_ID: '42', TELEGRAM_BOT_TOKEN: 'bot' });
     const original = cf.env.DB.prepare.bind(cf.env.DB);
     vi.spyOn(cf.env.DB, 'prepare').mockImplementation((sql: string) => {
-      if (/INSERT INTO solicitudes_facturas/.test(sql)) throw new Error('D1_ERROR: no such table: solicitudes_facturas');
+      if (/INSERT (OR IGNORE )?INTO solicitudes_facturas/.test(sql)) throw new Error('D1_ERROR: no such table: solicitudes_facturas');
       return original(sql);
     });
     const res = await cf.llamarWorker('https://agente.test/telegram-webhook', {

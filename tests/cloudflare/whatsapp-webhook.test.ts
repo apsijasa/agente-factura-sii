@@ -86,9 +86,10 @@ describe('Worker /whatsapp-webhook', () => {
     expect((await post(cf, cuerpo)).status).toBe(200);
   });
 
-  // Codex (30-11-2026): Meta reintenta la entrega del mismo wamid; antes cada
-  // reintento encolaba otra solicitud (y otra factura pendiente).
-  it('el mismo mensaje entregado dos veces (mismo wamid) se encola una sola vez', async () => {
+  // Codex (30-11-2026): Meta reintenta la entrega del mismo wamid, incluso en
+  // paralelo; antes cada reintento encolaba otra solicitud (y otra factura
+  // pendiente). La deduplicación es atómica: el índice único de origen_id.
+  it('el mismo mensaje entregado dos veces (mismo wamid) se encola una sola vez y no se acusa dos veces', async () => {
     const meta = vi.fn(async () => new Response('{}'));
     vi.stubGlobal('fetch', meta);
     const cf = crearCloudflareFalso(ENV);
@@ -96,25 +97,43 @@ describe('Worker /whatsapp-webhook', () => {
     const texto = 'EMP-001: /factura CLI-022 250000 Asesoría';
     expect((await post(cf, mensaje('56911112222', texto, 'text', 'wamid.unico'))).status).toBe(200);
     expect((await post(cf, mensaje('56911112222', texto, 'text', 'wamid.unico'))).status).toBe(200);
-    expect(cf.db.prepare('SELECT count(*) AS n FROM solicitudes_facturas').get()).toEqual({ n: 1 });
+    expect(cf.db.prepare('SELECT count(*) AS n, min(origen_id) AS origen FROM solicitudes_facturas').get()).toEqual({ n: 1, origen: 'whatsapp:wamid.unico' });
     expect(meta).toHaveBeenCalledTimes(1);
     await post(cf, mensaje('56911112222', texto, 'text', 'wamid.otro'));
     expect(cf.db.prepare('SELECT count(*) AS n FROM solicitudes_facturas').get()).toEqual({ n: 2 });
   });
 
-  it('si el encolado falla, el reintento de Meta con el mismo wamid vuelve a intentarlo (no se pierde)', async () => {
+  it('dos entregas simultáneas del mismo wamid dejan una sola solicitud', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')));
+    const cf = crearCloudflareFalso(ENV);
+    sembrar(cf.db);
+    const cuerpo = mensaje('56911112222', 'EMP-001: /factura CLI-022 250000 Asesoría', 'text', 'wamid.par');
+    const [a, b] = await Promise.all([post(cf, cuerpo), post(cf, cuerpo)]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    expect(cf.db.prepare('SELECT count(*) AS n FROM solicitudes_facturas').get()).toEqual({ n: 1 });
+  });
+
+  it('si el encolado falla responde 500 (para que Meta reintente) y el reintento con el mismo wamid sí encola', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')));
     const cf = crearCloudflareFalso(ENV);
     sembrar(cf.db);
     const texto = 'EMP-001: /factura CLI-022 250000 Asesoría';
     // Primer intento: la tabla de solicitudes no acepta la fila (simula un fallo de D1).
     cf.db.exec('ALTER TABLE solicitudes_facturas RENAME TO solicitudes_facturas_rota');
-    expect((await post(cf, mensaje('56911112222', texto, 'text', 'wamid.fallo'))).status).toBe(200);
-    expect(cf.db.prepare('SELECT count(*) AS n FROM mensajes_whatsapp').get()).toEqual({ n: 0 });
+    expect((await post(cf, mensaje('56911112222', texto, 'text', 'wamid.fallo'))).status).toBe(500);
     cf.db.exec('ALTER TABLE solicitudes_facturas_rota RENAME TO solicitudes_facturas');
     expect((await post(cf, mensaje('56911112222', texto, 'text', 'wamid.fallo'))).status).toBe(200);
     expect(cf.db.prepare('SELECT count(*) AS n FROM solicitudes_facturas').get()).toEqual({ n: 1 });
-    expect(cf.db.prepare('SELECT count(*) AS n FROM mensajes_whatsapp').get()).toEqual({ n: 1 });
+  });
+
+  it('un mensaje sin id no se deduplica: se atiende cada vez (política explícita)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')));
+    const cf = crearCloudflareFalso(ENV);
+    sembrar(cf.db);
+    const sinId = mensaje('56911112222', 'EMP-001: /factura CLI-022 250000 Asesoría').replace('"id":"wamid.1",', '');
+    await post(cf, sinId);
+    await post(cf, sinId);
+    expect(cf.db.prepare('SELECT count(*) AS n FROM solicitudes_facturas WHERE origen_id IS NULL').get()).toEqual({ n: 2 });
   });
 
   it('sin WHATSAPP_APP_SECRET configurado, el webhook no acepta POSTs', async () => {

@@ -76,6 +76,7 @@ interface FilaFactura {
 }
 
 interface Payload {
+  destinatarios?: string[];
   razon_social_cliente: string;
   rut_cliente: string;
   neto_clp: number;
@@ -99,6 +100,7 @@ function resumen(f: FilaFactura, puedeAprobar: boolean, aprobacion: { actor: str
     fecha_emision: p.fecha_emision,
     periodo: p.periodo,
     glosa: p.lineas.map((l) => l.descripcion).join(' · '),
+    destinatarios: p.destinatarios ?? [],
     tiene_pdf: Boolean(f.pdf_path),
     payload_hash: f.payload_hash,
     puede_aprobar: puedeAprobar && f.estado === 'PENDIENTE_APROBACION',
@@ -166,11 +168,61 @@ async function pdfDe(env: Env, empresa: EmpresaV1, facturaId: string): Promise<R
   return new Response(await obj.arrayBuffer(), { headers: { 'Content-Type': 'application/pdf' } });
 }
 
+/**
+ * Solicitud estructurada del panel: campos sueltos, nunca una frase que el
+ * agente tenga que volver a interpretar (una glosa con un correo cambiaba el
+ * destinatario; una razón social con "por" se truncaba: Codex 30-11-2026). Se
+ * guarda como JSON en `texto`; el agente la valida con el esquema del dominio
+ * (RUT con dígito verificador, correo, monto, glosa) antes de preparar nada.
+ */
+interface SolicitudEstructurada {
+  receptor:
+    | { tipo: 'rut'; rut: string; email: string | null; razonSocial: string | null }
+    | { tipo: 'existente'; clienteTexto: string; email: string | null };
+  moneda: 'CLP' | 'UF';
+  monto: number;
+  glosa: string;
+}
+
+const textoCorto = (v: unknown, max: number): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
+const textoOpcional = (v: unknown, max: number): v is string | null => v === null || textoCorto(v, max);
+
+function solicitudEstructurada(cuerpo: unknown): SolicitudEstructurada | string {
+  const s = cuerpo as Partial<SolicitudEstructurada> | null;
+  const r = s?.receptor as Record<string, unknown> | undefined;
+  if (!s || !r) return 'Falta el receptor';
+  let receptor: SolicitudEstructurada['receptor'];
+  if (r['tipo'] === 'rut') {
+    if (!textoCorto(r['rut'], 20)) return 'Falta el RUT del cliente';
+    if (!textoOpcional(r['email'], 200) || !textoOpcional(r['razonSocial'], 200)) return 'Correo o razón social inválidos';
+    receptor = { tipo: 'rut', rut: r['rut'].trim(), email: r['email'], razonSocial: r['razonSocial'] };
+  } else if (r['tipo'] === 'existente') {
+    if (!textoCorto(r['clienteTexto'], 200)) return 'Falta el cliente';
+    if (!textoOpcional(r['email'], 200)) return 'Correo inválido';
+    receptor = { tipo: 'existente', clienteTexto: r['clienteTexto'].trim(), email: r['email'] };
+  } else {
+    return 'El receptor debe ser por RUT o un cliente registrado';
+  }
+  if (s.moneda !== 'CLP' && s.moneda !== 'UF') return 'La moneda debe ser CLP o UF';
+  if (typeof s.monto !== 'number' || !Number.isFinite(s.monto) || s.monto <= 0) return 'El monto debe ser un número positivo';
+  if (s.moneda === 'CLP' && !Number.isInteger(s.monto)) return 'El monto en pesos debe ser entero';
+  if (!textoCorto(s.glosa, 300) || s.glosa.trim().length < 3) return 'Describe el servicio (3 a 300 caracteres)';
+  return { receptor, moneda: s.moneda, monto: s.monto, glosa: s.glosa.trim() };
+}
+
 async function solicitar(db: D1Database, empresa: EmpresaV1, usuario: UsuarioV1, roles: string[], req: Request): Promise<Respuesta> {
   if (!roles.includes('SOLICITANTE') || usuario.activo !== 1) return falla('No puedes pedir facturas para esta empresa', 403);
-  const cuerpo = (await req.json().catch(() => null)) as { texto?: string } | null;
-  const texto = cuerpo?.texto?.trim() ?? '';
-  if (texto.length < 5 || texto.length > 1000) return falla('Escribe la solicitud (entre 5 y 1000 caracteres)', 400);
+  const cuerpo = (await req.json().catch(() => null)) as { texto?: unknown; solicitud?: unknown } | null;
+  let texto: string;
+  if (cuerpo?.solicitud !== undefined) {
+    const s = solicitudEstructurada(cuerpo.solicitud);
+    if (typeof s === 'string') return falla(s, 400);
+    texto = JSON.stringify(s);
+  } else {
+    texto = typeof cuerpo?.texto === 'string' ? cuerpo.texto.trim() : '';
+    if (texto.length < 5 || texto.length > 1000) return falla('Escribe la solicitud (entre 5 y 1000 caracteres)', 400);
+    if (texto.startsWith('{')) return falla('Una solicitud estructurada va en el campo solicitud, no en texto', 400);
+  }
   const r = await db
     .prepare("INSERT INTO solicitudes_facturas (chat_id, texto, canal, usuario_id, empresa_id) VALUES (?, ?, 'web', ?, ?) RETURNING id")
     .bind(`web:${usuario.id}`, texto, usuario.id, empresa.empresa_id)
@@ -205,7 +257,10 @@ async function cobros(db: D1Database, empresa: EmpresaV1): Promise<Respuesta> {
 /** Despacho de las rutas bajo una empresa; el usuario ya es miembro. */
 async function rutaDeEmpresa(req: Request, env: Env, empresa: EmpresaV1, usuario: UsuarioV1, roles: string[], resto: string[]): Promise<Respuesta> {
   const url = new URL(req.url);
-  const limite = Math.min(Number(url.searchParams.get('limite') ?? 100) || 100, 500);
+  // Un LIMIT negativo en SQLite es "sin límite": se exige 1..500 (Codex 30-11-2026).
+  const limiteCrudo = url.searchParams.get('limite');
+  const limite = limiteCrudo === null ? 100 : Number(limiteCrudo);
+  if (!Number.isInteger(limite) || limite < 1 || limite > 500) return falla('limite debe ser un entero entre 1 y 500', 400);
   const [recurso, id, accion] = resto;
   if (recurso === 'facturas' && !id && req.method === 'GET') return listarFacturas(env.DB, empresa, roles, limite);
   if (recurso === 'facturas' && id) {

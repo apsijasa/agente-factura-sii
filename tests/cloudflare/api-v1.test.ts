@@ -71,6 +71,7 @@ describe('API v1 para el panel', () => {
     expect(r.data[0]).toMatchObject({
       factura_id: payload.factura_id, estado: 'PENDIENTE_APROBACION', folio_sii: null, cliente: 'Cliente Ltda', rut_cliente: '11111111-1',
       total_clp: 119000, glosa: 'Asesoría', tiene_pdf: false, puede_aprobar: true, payload_hash: 'hash-1',
+      destinatarios: ['pagos@cliente.cl'],
     });
     // Beto es SOLICITANTE: ve, pero no puede aprobar. Cata no es de EMP-001: 403.
     const beto = await (await llamar('/api/v1/empresas/12345678-5/facturas', '22222222-2')).json() as { data: Record<string, unknown>[] };
@@ -113,6 +114,42 @@ describe('API v1 para el panel', () => {
     });
     const lista = await (await llamar(ruta)).json() as { data: Record<string, unknown>[] };
     expect(lista.data[0]).toMatchObject({ estado: 'NUEVA', texto: 'factura al rut 11111111-1 por x por 1000' });
+  });
+
+  // Codex (30-11-2026): el panel manda campos sueltos, no una frase. Una glosa
+  // con un correo o una razón social con "por" ya no cambian nada.
+  it('solicitar acepta una solicitud estructurada y la guarda como JSON tal cual, sin frase que interpretar', async () => {
+    const { llamar, db } = await escenario();
+    const ruta = '/api/v1/empresas/12345678-5/solicitudes';
+    const solicitud = {
+      receptor: { tipo: 'rut', rut: '78123456-7', email: 'pagos@fulano.cl', razonSocial: 'Comercial Por Mayor SpA' },
+      moneda: 'CLP', monto: 250000, glosa: 'asesoría contacto@otro.cl y soporte',
+    };
+    expect((await llamar(ruta, '15679459-7', { method: 'POST', body: JSON.stringify({ solicitud }) })).status).toBe(200);
+    const fila = db.prepare('SELECT texto, canal FROM solicitudes_facturas').get() as { texto: string; canal: string };
+    expect(fila.canal).toBe('web');
+    expect(JSON.parse(fila.texto)).toEqual(solicitud);
+    // Estructuras inválidas: 400 sin encolar.
+    for (const mala of [
+      { solicitud: { ...solicitud, monto: -1 } },
+      { solicitud: { ...solicitud, monto: 1.5 } },
+      { solicitud: { ...solicitud, moneda: 'USD' } },
+      { solicitud: { ...solicitud, receptor: { tipo: 'otro' } } },
+      { solicitud: { ...solicitud, glosa: 'ab' } },
+      { solicitud: 'texto' },
+      { texto: '{"receptor":{}}' },
+    ]) {
+      expect((await llamar(ruta, '15679459-7', { method: 'POST', body: JSON.stringify(mala) })).status, JSON.stringify(mala)).toBe(400);
+    }
+    expect(db.prepare('SELECT count(*) AS n FROM solicitudes_facturas').get()).toEqual({ n: 1 });
+  });
+
+  it('limite tiene que ser un entero entre 1 y 500: un negativo no es "sin límite"', async () => {
+    const { llamar } = await escenario();
+    for (const l of ['-1', '0', '501', 'x', '1.5']) {
+      expect((await llamar(`/api/v1/empresas/12345678-5/facturas?limite=${l}`)).status, l).toBe(400);
+    }
+    expect((await llamar('/api/v1/empresas/12345678-5/facturas?limite=1')).status).toBe(200);
   });
 
   it('receptores y cobros son de la empresa pedida', async () => {

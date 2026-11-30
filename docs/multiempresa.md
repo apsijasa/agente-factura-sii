@@ -83,5 +83,5 @@ Además de los de [cloudflare.md](cloudflare.md) §3 y §4:
 | GitHub Secrets | `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_TO` | Que `notify` y `procesar-solicitudes` puedan responder por WhatsApp |
 | GitHub Secrets | `ANTHROPIC_API_KEY` | Opcional: respaldo con Claude para las frases que las reglas no entienden |
 | Fly (edig) | `FACTURACION_API_URL`, `FACTURACION_API_TOKEN` | La pantalla Facturación del panel; el token es el mismo `EDIG_API_TOKEN` |
-| D1 | migraciones `0003`, `0004`, `0005` | Maestros, usuarios/membresías y deduplicación de WhatsApp |
+| D1 | migraciones `0003`, `0004`, `0005` | Maestros, usuarios/membresías y el id de origen único de cada solicitud (deduplica reintentos de WhatsApp y Telegram) |
 | Llavero local | cuentas `operador` y `operador-firma` | La clave del SII y la de firma son de la persona, no de la empresa |

@@ -180,9 +180,12 @@ correo, chat de Telegram, teléfono de WhatsApp) y `membresias`
   `WHATSAPP_VERIFY_TOKEN`; POST firmado con `WHATSAPP_APP_SECRET`), mismo
   núcleo que Telegram resolviendo el teléfono (`usuarios.whatsapp_phone`).
   Respuestas por la Cloud API con `WHATSAPP_TOKEN` + `WHATSAPP_PHONE_ID`.
-  Meta reintenta la entrega si no recibe 200 a tiempo: la migración
-  `0005_mensajes_whatsapp.sql` guarda cada `wamid` recibido y el webhook
-  descarta los repetidos, para que un reintento no encole otra solicitud.
+  Meta reintenta la entrega si no recibe 200 a tiempo, y dos entregas pueden
+  llegar a la vez: la migración `0005_solicitudes_origen.sql` agrega
+  `origen_id` único a `solicitudes_facturas` y el webhook encola con
+  `INSERT OR IGNORE` sobre `whatsapp:<wamid>` (Telegram, `telegram:<update_id>`),
+  así un reintento nunca deja dos solicitudes. Si el encolado falla, el
+  webhook responde 500 a propósito para que Meta lo reintente.
 - Las respuestas del agente (rechazos, altas) vuelven al chat o teléfono de
   quien escribió, no al canal del operador. Para eso el workflow "Procesar
   solicitudes" necesita los mismos secretos `WHATSAPP_TOKEN` y

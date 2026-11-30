@@ -135,6 +135,33 @@ export function parsearSolicitudFactura(texto: string): SolicitudFacturaPuntual 
   }
 }
 
+/**
+ * Solicitud estructurada (la manda el panel de Control Contable como JSON en
+ * `texto`). No hay nada que interpretar: los campos vienen sueltos y pasan por
+ * el mismo esquema del dominio que los otros canales (RUT con dígito
+ * verificador, correo, monto, glosa). Así una glosa que contenga un correo o
+ * una razón social con "por" no cambian el destinatario ni se truncan.
+ */
+export function parsearSolicitudEstructurada(texto: string): SolicitudFacturaPuntual {
+  let crudo: unknown;
+  try {
+    crudo = JSON.parse(texto);
+  } catch {
+    throw new Error('La solicitud estructurada no es JSON válido.');
+  }
+  if (crudo === null || typeof crudo !== 'object' || Array.isArray(crudo)) {
+    throw new Error('La solicitud estructurada debe ser un objeto.');
+  }
+  try {
+    return esquemaSolicitudPuntual.parse(crudo);
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      throw new Error(`Solicitud estructurada inválida: ${error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}.`);
+    }
+    throw error;
+  }
+}
+
 export function resolverCliente(clientes: Cliente[], clienteTexto: string): Cliente {
   const activos = clientes.filter((c) => c.activo);
   const buscado = clienteTexto.trim().toLowerCase();

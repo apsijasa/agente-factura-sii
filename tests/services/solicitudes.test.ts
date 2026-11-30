@@ -1,6 +1,7 @@
 // tests/services/solicitudes.test.ts
 import { describe, expect, it } from 'vitest';
 import {
+  parsearSolicitudEstructurada,
   parsearSolicitudCliente,
   parsearSolicitudFactura,
   resolverCliente,
@@ -121,6 +122,31 @@ const clientes: Cliente[] = [
     direccion: '', comuna: '', ciudad: '', activo: false,
   },
 ];
+
+describe('parsearSolicitudEstructurada', () => {
+  const base = { receptor: { tipo: 'rut', rut: '78.123.456-7', email: 'pagos@fulano.cl', razonSocial: 'Comercial Por Mayor SpA' }, moneda: 'CLP', monto: 250000, glosa: 'asesoría contacto@otro.cl' };
+
+  it('toma los campos tal cual, con el RUT normalizado: ni el correo de la glosa ni el "por" de la razón social cambian nada', () => {
+    expect(parsearSolicitudEstructurada(JSON.stringify(base))).toEqual({
+      receptor: { tipo: 'rut', rut: '78123456-7', email: 'pagos@fulano.cl', razonSocial: 'Comercial Por Mayor SpA' },
+      moneda: 'CLP', monto: 250000, glosa: 'asesoría contacto@otro.cl',
+    });
+    expect(parsearSolicitudEstructurada(JSON.stringify({ ...base, receptor: { tipo: 'existente', clienteTexto: 'CLI-022', email: null } })).receptor)
+      .toEqual({ tipo: 'existente', clienteTexto: 'CLI-022', email: null });
+  });
+
+  it('pasa por el esquema del dominio: dígito verificador, correo, monto entero en CLP, glosa', () => {
+    expect(() => parsearSolicitudEstructurada(JSON.stringify({ ...base, receptor: { ...base.receptor, rut: '78123456-9' } }))).toThrow(/RUT inválido/);
+    // Un RUT corto es legal si el dígito verificador calza (2-7 lo hace): ya no depende de que una frase lo reconozca.
+    expect(parsearSolicitudEstructurada(JSON.stringify({ ...base, receptor: { ...base.receptor, rut: '2-7' } })).receptor).toMatchObject({ rut: '2-7' });
+    expect(() => parsearSolicitudEstructurada(JSON.stringify({ ...base, receptor: { ...base.receptor, email: 'no-es-correo' } }))).toThrow(/email/i);
+    expect(() => parsearSolicitudEstructurada(JSON.stringify({ ...base, monto: 1.5 }))).toThrow(/entero/);
+    expect(() => parsearSolicitudEstructurada(JSON.stringify({ ...base, monto: -5 }))).toThrow(/positivo/);
+    expect(() => parsearSolicitudEstructurada(JSON.stringify({ ...base, glosa: 'ab' }))).toThrow(/descripción/);
+    expect(() => parsearSolicitudEstructurada('{no es json')).toThrow(/JSON/);
+    expect(() => parsearSolicitudEstructurada('[1,2]')).toThrow(/objeto/);
+  });
+});
 
 describe('resolverCliente', () => {
   it('resuelve por cliente_id exacto (sin importar mayúsculas)', () => {

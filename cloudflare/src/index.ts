@@ -366,12 +366,22 @@ interface SolicitudEncolable {
   texto: string;
   usuarioId: number | null;
   empresaId: string | null;
+  /** `whatsapp:<wamid>` / `telegram:<update_id>`; null si el canal no dio id (no se deduplica). */
+  origenId: string | null;
 }
 
-async function encolarSolicitud(env: Env, s: SolicitudEncolable): Promise<void> {
-  await env.DB.prepare('INSERT INTO solicitudes_facturas (chat_id, texto, canal, usuario_id, empresa_id) VALUES (?, ?, ?, ?, ?)')
-    .bind(s.identificador, s.texto, s.canal, s.usuarioId, s.empresaId)
+/**
+ * Encola o detecta el duplicado en la misma sentencia: el índice único de
+ * `origen_id` decide, así dos entregas simultáneas del mismo mensaje no
+ * pueden dejar dos solicitudes (Codex 30-11-2026). Devuelve false si ya estaba.
+ */
+async function encolarSolicitud(env: Env, s: SolicitudEncolable): Promise<boolean> {
+  const r = await env.DB.prepare(
+    'INSERT OR IGNORE INTO solicitudes_facturas (chat_id, texto, canal, usuario_id, empresa_id, origen_id) VALUES (?, ?, ?, ?, ?, ?)',
+  )
+    .bind(s.identificador, s.texto, s.canal, s.usuarioId, s.empresaId, s.origenId)
     .run();
+  return r.meta.changes > 0;
 }
 
 async function responderTelegram(env: Env, chatId: string, texto: string): Promise<void> {
@@ -390,15 +400,26 @@ type Responder = (texto: string) => Promise<void>;
  * encolar o explicar. El Worker nunca interpreta la solicitud; eso lo hace el
  * agente, probado en frío.
  */
+type ResultadoMensaje = 'encolada' | 'duplicada' | 'atendida' | 'fallo';
+
 /**
- * Devuelve true cuando el mensaje quedó atendido (encolado, o explicado a quien
- * escribió) y false solo cuando no se pudo encolar: en ese caso un reintento
- * de entrega del canal debe volver a intentarlo, no descartarse.
+ * 'encolada': la solicitud quedó en D1 y se acusó recibo. 'duplicada': el
+ * canal volvió a entregar un mensaje ya encolado; no se responde de nuevo.
+ * 'atendida': no era una solicitud y se le explicó a quien escribió. 'fallo':
+ * no se pudo encolar; el webhook debe responder un error para que el canal
+ * reintente la entrega, nunca un 200 que la dé por recibida.
  */
-async function atenderMensaje(env: Env, canal: 'telegram' | 'whatsapp', identificador: string, texto: string, responder: Responder): Promise<boolean> {
+async function atenderMensaje(
+  env: Env,
+  canal: 'telegram' | 'whatsapp',
+  identificador: string,
+  texto: string,
+  responder: Responder,
+  origenId: string | null,
+): Promise<ResultadoMensaje> {
   // Remitentes desconocidos se ignoran en silencio (sin filtrar información).
   const remitente = await resolverRemitente(env, canal, identificador);
-  if (!remitente) return true;
+  if (!remitente) return 'atendida';
 
   if (esSolicitud(texto)) {
     let usuarioId: number | null = null;
@@ -408,18 +429,19 @@ async function atenderMensaje(env: Env, canal: 'telegram' | 'whatsapp', identifi
       usuarioId = remitente.id;
       if (remitente.empresas.length === 0) {
         await responder('No tienes empresas asignadas para pedir facturas. Pide a CTA que te agregue como SOLICITANTE.');
-        return true;
+        return 'atendida';
       }
       const eleccion = elegirEmpresa(texto, remitente.empresas);
       if ('error' in eleccion) {
         await responder(eleccion.error);
-        return true;
+        return 'atendida';
       }
       empresaId = eleccion.empresa;
       textoSolicitud = eleccion.texto;
     }
     try {
-      await encolarSolicitud(env, { canal, identificador, texto: textoSolicitud, usuarioId, empresaId });
+      const nueva = await encolarSolicitud(env, { canal, identificador, texto: textoSolicitud, usuarioId, empresaId, origenId });
+      if (!nueva) return 'duplicada';
       await responder(
         textoSolicitud.startsWith('/cliente-nuevo')
           ? 'Solicitud recibida ✓\n\nEl agente dará de alta al cliente en el próximo ciclo (máximo 30 minutos) ' +
@@ -432,17 +454,17 @@ async function atenderMensaje(env: Env, canal: 'telegram' | 'whatsapp', identifi
       // describe el esquema y la infraestructura, y al usuario no le sirve.
       console.error(`${canal}-webhook: no se pudo registrar la solicitud`, (e as Error).message);
       await responder('⚠️ No pude registrar la solicitud. Inténtalo de nuevo en unos minutos; si persiste, avisa a CTA.');
-      return false;
+      return 'fallo';
     }
-    return true;
+    return 'encolada';
   }
 
   if (texto === '/start' || texto === '/ayuda' || texto === '/help') {
     await responder(AYUDA);
-    return true;
+    return 'atendida';
   }
   await responder(`No entendí ese mensaje.\n\n${AYUDA}`);
-  return true;
+  return 'atendida';
 }
 
 async function telegramWebhook(req: Request, env: Env): Promise<Response> {
@@ -454,7 +476,7 @@ async function telegramWebhook(req: Request, env: Env): Promise<Response> {
     return new Response('no autorizado', { status: 401 });
   }
 
-  let update: { message?: { text?: string; chat?: { id?: number | string } } };
+  let update: { update_id?: number; message?: { text?: string; chat?: { id?: number | string } } };
   try {
     update = await req.json();
   } catch {
@@ -463,7 +485,8 @@ async function telegramWebhook(req: Request, env: Env): Promise<Response> {
   const texto = update.message?.text?.trim() ?? '';
   const chatId = String(update.message?.chat?.id ?? '');
   if (!texto || !chatId) return new Response('ok');
-  await atenderMensaje(env, 'telegram', chatId, texto, (t) => responderTelegram(env, chatId, t));
+  const origenId = update.update_id !== undefined ? `telegram:${update.update_id}` : null;
+  await atenderMensaje(env, 'telegram', chatId, texto, (t) => responderTelegram(env, chatId, t), origenId);
   return new Response('ok');
 }
 
@@ -494,29 +517,6 @@ interface MensajeWhatsApp {
   text?: { body?: string };
 }
 
-/**
- * Meta reintenta la entrega del mismo mensaje (mismo `wamid`) si no recibe
- * 200 a tiempo; sin esto cada reintento encolaba otra solicitud y, como el id
- * de solicitud forma parte del factura_id puntual, dos facturas pendientes
- * (Codex 30-11-2026). Un mensaje sin id no se puede deduplicar: se atiende.
- */
-async function mensajeYaVisto(env: Env, wamid: string | undefined): Promise<boolean> {
-  if (!wamid) return false;
-  const fila = await env.DB.prepare('SELECT 1 AS visto FROM mensajes_whatsapp WHERE wamid = ?').bind(wamid).first();
-  return fila !== null;
-}
-
-/**
- * Se marca DESPUÉS de atender, y solo si quedó atendido: marcar antes dejaba
- * la solicitud perdida para siempre cuando el encolado fallaba, porque el
- * reintento de Meta se descartaba como repetido. Entre consultar y marcar
- * puede colarse una entrega simultánea: eso produce a lo más una solicitud
- * duplicada (que igual exige aprobación), nunca una perdida.
- */
-async function marcarMensajeVisto(env: Env, wamid: string | undefined): Promise<void> {
-  if (!wamid) return;
-  await env.DB.prepare('INSERT OR IGNORE INTO mensajes_whatsapp (wamid) VALUES (?)').bind(wamid).run();
-}
 
 function mensajesDe(cuerpo: unknown): MensajeWhatsApp[] {
   const entradas = (cuerpo as { entry?: { changes?: { value?: { messages?: MensajeWhatsApp[] } }[] }[] })?.entry ?? [];
@@ -543,20 +543,24 @@ async function whatsappWebhook(req: Request, env: Env): Promise<Response> {
   } catch {
     return new Response('ok');
   }
-  // Meta reintenta ante no-200: las notificaciones de estado y lo que no sea texto se aceptan igual.
+  // Meta reintenta ante no-200. Las notificaciones de estado y lo que no sea
+  // texto se aceptan igual; pero si una solicitud no se pudo encolar se
+  // responde error a propósito, para que Meta la vuelva a entregar (el índice
+  // único de origen_id evita que un reintento de un mensaje ya encolado
+  // duplique la solicitud).
+  let fallos = 0;
   for (const m of mensajesDe(datos)) {
     const numero = m.from?.replace(/\D/g, '') ?? '';
     if (!numero) continue;
-    if (await mensajeYaVisto(env, m.id)) continue;
     const responder: Responder = (t) => responderWhatsApp(env, numero, t);
     if (m.type !== 'text' || !m.text?.body?.trim()) {
       if (await resolverRemitente(env, 'whatsapp', numero)) await responder('Solo entiendo mensajes de texto: escríbeme la factura que necesitas.');
-      await marcarMensajeVisto(env, m.id);
       continue;
     }
-    if (await atenderMensaje(env, 'whatsapp', numero, m.text.body.trim(), responder)) await marcarMensajeVisto(env, m.id);
+    const origenId = m.id ? `whatsapp:${m.id}` : null;
+    if ((await atenderMensaje(env, 'whatsapp', numero, m.text.body.trim(), responder, origenId)) === 'fallo') fallos++;
   }
-  return new Response('ok');
+  return fallos > 0 ? new Response('reintentar', { status: 500 }) : new Response('ok');
 }
 
 // ---------------------------------------------------------------- /api (privada)
