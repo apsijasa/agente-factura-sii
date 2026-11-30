@@ -17,6 +17,7 @@ import {
   ejecutarCancel, ejecutarEmit, ejecutarEmitAprobadas, ejecutarNotify, ejecutarPrepare,
   ejecutarPreviewSii, ejecutarProcesarSolicitudes, ejecutarRetryEmail,
 } from './comandos.js';
+import { ejecutarEmpresaNueva, ejecutarSyncMaestros } from './comandos-maestros.js';
 import { logger } from '../services/logger.js';
 
 const programa = new Command('agente-factura-sii');
@@ -182,6 +183,43 @@ programa
       `Correo [PRUEBA] enviado a ${config.buzonPrincipal}. ` +
         `Revise la bandeja y verifique que el remitente visible sea ${empresa.email_remitente}.`,
     );
+  });
+
+programa
+  .command('sync-maestros')
+  .description('Nube: copia empresas, clientes y cobros del libro de OneDrive a D1 (idempotente); exige modo Cloudflare')
+  .action(async () => {
+    await conEntorno(true, async (_deps, _repo, entorno) => {
+      if (!entorno.maestrosD1) throw new Error('sync-maestros exige el modo Cloudflare (CF_API_URL + CF_API_TOKEN)');
+      const r = await ejecutarSyncMaestros(entorno.excel, entorno.config.emisores, entorno.maestrosD1);
+      console.log(JSON.stringify(r, null, 2));
+    }, { usaSii: false });
+  });
+
+programa
+  .command('empresa-nueva')
+  .description('Nube: da de alta una empresa emisora en D1 (el operador debe estar autorizado en el SII para ella)')
+  .requiredOption('--id <empresa_id>', 'código estable, ej. EMP-002')
+  .requiredOption('--rut <rut>', 'RUT de la empresa emisora')
+  .requiredOption('--razon-social <texto>')
+  .requiredOption('--email-remitente <correo>', 'remitente de los correos de factura')
+  .requiredOption('--email-copia <correo>', 'copia de cada factura')
+  .option('--tipo-venta <etiqueta>', 'etiqueta del <select> del SII', 'Del Giro')
+  .option('--tipo-compra <etiqueta>', 'etiqueta del <select> del SII', 'Del Giro')
+  .option('--ciudad <ciudad>', 'ciudad del emisor para el formulario del SII')
+  .action(async (o: { id: string; rut: string; razonSocial: string; emailRemitente: string; emailCopia: string; tipoVenta: string; tipoCompra: string; ciudad?: string }) => {
+    await conEntorno(false, async (_deps, _repo, entorno) => {
+      if (!entorno.maestrosD1) throw new Error('empresa-nueva exige el modo Cloudflare (CF_API_URL + CF_API_TOKEN)');
+      const e = await ejecutarEmpresaNueva(entorno.maestrosD1, {
+        empresa_id: o.id, rut: o.rut, razon_social: o.razonSocial, email_remitente: o.emailRemitente,
+        email_copia: o.emailCopia, tipo_venta: o.tipoVenta, tipo_compra: o.tipoCompra, ciudad_emisor: o.ciudad ?? null,
+      });
+      console.log(
+        `Empresa ${e.empresa_id} (${e.razon_social}) dada de alta.\n` +
+          'Antes de emitir por ella: 1) el operador debe quedar como usuario autorizado de esa empresa en el SII; ' +
+          '2) prepare una factura y corra `preview-sii` para comprobar que el portal muestra esa empresa.',
+      );
+    }, { usaSii: false });
   });
 
 programa

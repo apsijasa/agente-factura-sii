@@ -41,7 +41,9 @@ páginas reales.
 | `pnpm agent notify` | Nube: envía las solicitudes de aprobación remota (WhatsApp/correo) |
 | `pnpm agent emit-approved` | Nube: emite solo las facturas con aprobación remota vigente |
 | `pnpm agent procesar-solicitudes` | Nube: convierte las solicitudes de Telegram (`/factura …` o una frase como "factura al rut … por el servicio de … por un monto de …") en facturas pendientes de aprobación |
-| `pnpm agent test-email` | Correo `[PRUEBA]` desde el alias al buzón principal (verificación del alias) |
+| `pnpm agent test-email [--empresa <id>]` | Correo `[PRUEBA]` desde el alias al buzón principal (verificación del alias) |
+| `pnpm agent sync-maestros` | Nube: copia empresas, clientes y cobros del libro de OneDrive a D1 (idempotente) |
+| `pnpm agent empresa-nueva --id … --rut … --razon-social … --email-remitente … --email-copia …` | Nube: da de alta una empresa emisora en D1 |
 
 Todos se ejecutan desde la carpeta del proyecto. Documentación:
 

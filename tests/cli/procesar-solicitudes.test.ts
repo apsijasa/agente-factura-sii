@@ -8,6 +8,9 @@ import { AuditStore } from '../../src/store/audit-store.js';
 import { AlmacenPdfLocal } from '../../src/services/almacen-pdf.js';
 import { AprobacionRemota } from '../../src/services/aprobacion.js';
 import type { Dependencias } from '../../src/cli/comandos.js';
+import { MaestrosExcel } from '../../src/store/maestros-excel.js';
+
+type DepsPrueba = Dependencias & { excel: Record<'leerTabla' | 'agregarFilaFacturas' | 'agregarFilaClientes' | 'actualizarFilaFacturas', ReturnType<typeof vi.fn>> };
 import type { RepoSolicitudes, SolicitudFactura } from '../../src/store/solicitudes-supabase.js';
 import type { CanalNotificacion } from '../../src/services/notificador.js';
 
@@ -31,17 +34,22 @@ function repoFalso(solicitudes: SolicitudPrueba[]) {
   return { repo, procesadas, rechazadas };
 }
 
-function depsSolicitudes(empresas = filasEmpresas): Dependencias {
+function depsSolicitudes(empresas = filasEmpresas): DepsPrueba {
   const store = new AuditStore(':memory:');
+  const excel = {
+    leerTabla: vi.fn(async (nombre: string) =>
+      nombre === 'tblEmpresas' ? empresas : nombre === 'tblClientes' ? filasClientes : []),
+    agregarFilaFacturas: vi.fn(async () => undefined),
+    agregarFilaClientes: vi.fn(async () => undefined),
+    actualizarFilaFacturas: vi.fn(async () => undefined),
+  };
   return {
     store,
-    excel: {
-      leerTabla: vi.fn(async (nombre: string) =>
-        nombre === 'tblEmpresas' ? empresas : nombre === 'tblClientes' ? filasClientes : []),
-      agregarFilaFacturas: vi.fn(async () => undefined),
-      agregarFilaClientes: vi.fn(async () => undefined),
-      actualizarFilaFacturas: vi.fn(async () => undefined),
-    } as never,
+    excel,
+    maestros: new MaestrosExcel(excel as never, {
+      E1: { tipoVenta: 'Del Giro', tipoCompra: 'Del Giro' },
+      E2: { tipoVenta: 'Del Giro', tipoCompra: 'Del Giro', ciudadEmisor: 'Valparaíso' },
+    }),
     uf: {
       obtenerValorUf: vi.fn(async () => ({
         valor: 39500, fecha: '2026-07-26', url: 'https://www.sii.cl/uf', consultadoEn: '2026-07-26T10:00:00Z',
@@ -50,7 +58,6 @@ function depsSolicitudes(empresas = filasEmpresas): Dependencias {
     sii: { abrirYPreparar: vi.fn(), extraerPreview: vi.fn(), emitirUnaVez: vi.fn(), consultarDocumentosEmitidos: vi.fn(), cerrar: vi.fn() } as never,
     correo: { enviarFactura: vi.fn(async () => undefined) } as never,
     aprobacion: new AprobacionRemota(store),
-    clasificaciones: { E1: { tipoVenta: 'Del Giro', tipoCompra: 'Del Giro' }, E2: { tipoVenta: 'Del Giro', tipoCompra: 'Del Giro', ciudadEmisor: 'Valparaíso' } },
     pdfs: new AlmacenPdfLocal(mkdtempSync(join(tmpdir(), 'clientes-'))),
     hoy: () => '2026-07-26',
   };
@@ -423,6 +430,21 @@ describe('ejecutarProcesarSolicitudes con varias empresas', () => {
     expect(r.rechazadas).toEqual([44]);
     expect(rechazadas[0]?.error).toMatch(/empresa/i);
     expect(deps.excel.agregarFilaClientes as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
+  });
+
+  // Hallazgo de Codex: con el libro (clientes globales) un cache por empresa
+  // daba el mismo correlativo a dos altas del mismo lote.
+  it('con el libro como maestro, dos altas para empresas distintas no repiten cliente_id', async () => {
+    const deps = depsSolicitudes(dosEmpresas);
+    const { repo } = repoFalso([
+      { id: 45, chat_id: '1', texto: '/cliente-nuevo 78123456-7 a@a.cl Alfa SpA', empresa_id: 'E1' },
+      { id: 46, chat_id: '1', texto: '/cliente-nuevo 76543210-3 b@b.cl Beta SpA', empresa_id: 'E2' },
+    ]);
+    const { canal } = canalColector();
+
+    const r = await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    expect(r.clientesCreados).toEqual(['CLI-023', 'CLI-024']);
   });
 
   it('una empresa_id inexistente o inactiva se rechaza', async () => {

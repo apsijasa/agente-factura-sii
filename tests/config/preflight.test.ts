@@ -117,6 +117,17 @@ describe('preflight', () => {
     expect(registro).toEqual(['GET /drives/D1/items/I1']);
   });
 
+  it('con los maestros en D1 no exige el libro de OneDrive', async () => {
+    const registro: string[] = [];
+    const resultado = await preflight(await configBase(), graphFalso(registro), '12345678-5', {
+      verificarGraph: true,
+      leerSecreto: secretoOk,
+      verificarLibro: false,
+    });
+    expect(resultado.ok).toBe(true);
+    expect(registro).toEqual(['GET /me']);
+  });
+
   it('agrega fallas de Graph cuando las solicitudes fallan', async () => {
     const grafFalla: IGraphClient = {
       async solicitar<T>(): Promise<T> {

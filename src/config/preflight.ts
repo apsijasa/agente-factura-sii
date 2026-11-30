@@ -21,6 +21,8 @@ export interface OpcionesPreflight {
   // a los comandos que van a abrir el portal. Exigirla a `cancel` o `notify`
   // obligaba a repartirla a workflows que jamás la usan.
   verificarSecretoSii?: boolean;
+  // El libro de OneDrive solo hace falta cuando los maestros viven ahí.
+  verificarLibro?: boolean;
 }
 
 export async function preflight(
@@ -63,10 +65,12 @@ export async function preflight(
         fallas.push(`Graph no autenticado o sin permisos: ${(e as Error).message}`);
       }
     }
-    try {
-      await graph.solicitar('GET', `/drives/${config.driveId}/items/${config.itemId}`);
-    } catch (e) {
-      fallas.push(`Libro de OneDrive inaccesible: ${(e as Error).message}`);
+    if (opciones.verificarLibro ?? true) {
+      try {
+        await graph.solicitar('GET', `/drives/${config.driveId}/items/${config.itemId}`);
+      } catch (e) {
+        fallas.push(`Libro de OneDrive inaccesible: ${(e as Error).message}`);
+      }
     }
   }
 

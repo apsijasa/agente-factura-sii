@@ -342,6 +342,7 @@ interface LineaPayload {
 
 interface PayloadFactura {
   factura_id: string;
+  empresa_id?: string;
   lineas: LineaPayload[];
 }
 
@@ -369,7 +370,8 @@ export async function crearFactura(db: D1Database, payloadTexto: string, hash: s
   const existe = await db.prepare('SELECT 1 AS x FROM invoice_runs WHERE factura_id = ?').bind(id).first();
   if (existe) return 'FACTURA_DUPLICADA';
   const sentencias = [
-    db.prepare("INSERT INTO invoice_runs (factura_id, estado, payload_json, payload_hash) VALUES (?, 'BORRADOR', ?, ?)").bind(id, payloadTexto, hash),
+    // empresa_id se copia del payload para filtrar la auditoría por emisor sin abrir cada JSON.
+    db.prepare("INSERT INTO invoice_runs (factura_id, estado, payload_json, payload_hash, empresa_id) VALUES (?, 'BORRADOR', ?, ?, ?)").bind(id, payloadTexto, hash, payload.empresa_id ?? null),
     ...payload.lineas.map((l) =>
       db
         .prepare(

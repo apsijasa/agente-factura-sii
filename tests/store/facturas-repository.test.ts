@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { FacturasRepository, filaExcelDesdePayload } from '../../src/store/facturas-repository.js';
 import { AuditStore } from '../../src/store/audit-store.js';
 import type { ExcelAdapter } from '../../src/adapters/excel/excel-adapter.js';
+import { MaestrosExcel } from '../../src/store/maestros-excel.js';
+import type { IMaestros } from '../../src/store/maestros.js';
 import type { InvoicePayload } from '../../src/domain/tipos.js';
 
 const payload: InvoicePayload = {
@@ -57,8 +59,23 @@ describe('FacturasRepository.reconciliar', () => {
       agregarFilaFacturas: vi.fn(),
       actualizarFilaFacturas: vi.fn(),
     } as unknown as ExcelAdapter;
-    return { store, excel, repo: new FacturasRepository(store, excel) };
+    return { store, excel, repo: new FacturasRepository(store, new MaestrosExcel(excel, {})) };
   }
+
+  // En D1 no hay espejo: invoice_runs es la vista y no hay nada que cruzar.
+  it('sin espejo (maestros en D1) no reconcilia nada aunque haya folios', async () => {
+    const store = new AuditStore(':memory:');
+    const sinEspejo = { tieneEspejo: false, listarEspejo: vi.fn() } as unknown as IMaestros;
+    const repo = new FacturasRepository(store, sinEspejo);
+    await store.crearFactura(payload, 'h');
+    await store.registrarTransicion(payload.factura_id, 'PENDIENTE_APROBACION', 't');
+    await store.registrarTransicion(payload.factura_id, 'APROBADA', 't');
+    await store.registrarTransicion(payload.factura_id, 'EMITIENDO', 't');
+    await store.registrarTransicion(payload.factura_id, 'EMITIDA', 't');
+    await store.guardarFolio(payload.factura_id, '777');
+    await expect(repo.reconciliar()).resolves.toBeUndefined();
+    expect(sinEspejo.listarEspejo).not.toHaveBeenCalled();
+  });
 
   it('pasa cuando Excel y SQLite son consistentes', async () => {
     const { store, repo } = crear([

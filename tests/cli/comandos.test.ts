@@ -8,6 +8,10 @@ import { AuditStore } from '../../src/store/audit-store.js';
 import { AlmacenPdfLocal } from '../../src/services/almacen-pdf.js';
 import { EmisionConfirmadaSinPdfError } from '../../src/adapters/sii/sii-adapter.js';
 import type { Dependencias } from '../../src/cli/comandos.js';
+import { MaestrosExcel } from '../../src/store/maestros-excel.js';
+
+/** Dependencias de prueba: el libro falso queda a mano para las aserciones. */
+type DepsPrueba = Dependencias & { excel: { leerTabla: ReturnType<typeof vi.fn>; agregarFilaFacturas: ReturnType<typeof vi.fn>; actualizarFilaFacturas: ReturnType<typeof vi.fn> } };
 
 const filasEmpresas = [
   { empresa_id: 'E1', rut_emisor: '12.345.678-5', razon_social: 'Emisora SpA', email_remitente: 'f@e.cl', email_copia: 'c@e.cl', activo: 'TRUE' },
@@ -21,7 +25,7 @@ const filasCobros = [
 
 // Deviación autorizada: carpeta temporal aislada por test en vez de una ruta
 // fija en /tmp (evita colisiones entre tests y no ensucia la raíz de /tmp).
-function dependenciasSimuladas(): Dependencias {
+function dependenciasSimuladas(): DepsPrueba {
   const store = new AuditStore(':memory:');
   const tablas: Record<string, Record<string, string>[]> = {
     tblEmpresas: filasEmpresas,
@@ -29,13 +33,15 @@ function dependenciasSimuladas(): Dependencias {
     tblCobrosRecurrentes: filasCobros,
     tblFacturas: [],
   };
+  const excel = {
+    leerTabla: vi.fn(async (nombre: string) => tablas[nombre] ?? []),
+    agregarFilaFacturas: vi.fn(async (fila) => { tablas.tblFacturas!.push(fila as never); }),
+    actualizarFilaFacturas: vi.fn(async () => undefined),
+  };
   return {
     store,
-    excel: {
-      leerTabla: vi.fn(async (nombre: string) => tablas[nombre] ?? []),
-      agregarFilaFacturas: vi.fn(async (fila) => { tablas.tblFacturas!.push(fila as never); }),
-      actualizarFilaFacturas: vi.fn(async () => undefined),
-    } as never,
+    excel,
+    maestros: new MaestrosExcel(excel as never, { E1: { tipoVenta: 'Del Giro', tipoCompra: 'Del Giro' } }),
     uf: {
       obtenerValorUf: vi.fn(async () => ({
         valor: 39418.53,
@@ -56,7 +62,6 @@ function dependenciasSimuladas(): Dependencias {
       solicitarAprobacion: vi.fn(async () => ({ aprobada: true, hash: '', actor: 'andres', fecha: '2026-07-05T10:00:00Z' })),
       hashVigente: vi.fn(() => true),
     } as never,
-    clasificaciones: { E1: { tipoVenta: 'Del Giro', tipoCompra: 'Del Giro' } },
     pdfs: new AlmacenPdfLocal(mkdtempSync(join(tmpdir(), 'clientes-'))),
     hoy: () => '2026-07-05',
   };

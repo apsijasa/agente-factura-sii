@@ -21,6 +21,11 @@ export interface Empresa {
   email_remitente: string;
   email_copia: string;
   activo: boolean;
+  /** Etiquetas literales de los <select> del formulario del SII; son por empresa. */
+  tipo_venta: string;
+  tipo_compra: string;
+  /** El SII exige la ciudad del emisor y no siempre la precarga desde el padrón. */
+  ciudad_emisor: string | null;
 }
 
 export interface Cliente {

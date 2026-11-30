@@ -7,6 +7,7 @@ import type { Cliente, CobroRecurrente, Empresa } from '../../src/domain/tipos.j
 const empresa: Empresa = {
   empresa_id: 'E1', rut_emisor: '12345678-5', razon_social: 'Emisora SpA',
   email_remitente: 'facturas@empresa.cl', email_copia: 'copia@empresa.cl', activo: true,
+  tipo_venta: 'Del Giro', tipo_compra: 'Del Giro', ciudad_emisor: null,
 };
 
 const cliente: Cliente = {
@@ -30,11 +31,9 @@ const grupo: GrupoFacturable = {
   cobros: [cobro({}), cobro({ cobro_id: 'C2', moneda: 'CLP', monto_neto: 100000 })],
 };
 
-const clasificacion = { tipoVenta: 'Del Giro', tipoCompra: 'Del Giro' };
-
 describe('construirPayload', () => {
   it('arma el payload completo con UF, líneas, totales y destinatarios', () => {
-    const p = construirPayload(grupo, empresa, cliente, clasificacion, 39418.53);
+    const p = construirPayload(grupo, empresa, cliente, 39418.53);
     expect(p.factura_id).toBe('RECURRENT:E1:CL1:2026-07');
     expect(p.fecha_emision).toBe('2026-07-05');
     expect(p.fecha_vencimiento).toBe('2026-07-05');
@@ -49,12 +48,12 @@ describe('construirPayload', () => {
   });
 
   it('exige valor UF cuando hay líneas UF', () => {
-    expect(() => construirPayload(grupo, empresa, cliente, clasificacion, null)).toThrow(/UF/);
+    expect(() => construirPayload(grupo, empresa, cliente, null)).toThrow(/UF/);
   });
 
   it('acepta valorUf null cuando todas las líneas son CLP', () => {
     const soloClp: GrupoFacturable = { ...grupo, cobros: [cobro({ moneda: 'CLP', monto_neto: 100000 })] };
-    const p = construirPayload(soloClp, empresa, cliente, clasificacion, null);
+    const p = construirPayload(soloClp, empresa, cliente, null);
     expect(p.valor_uf).toBeNull();
     expect(p.neto_clp).toBe(100000);
   });
@@ -64,7 +63,7 @@ describe('construirPayload', () => {
       ...grupo,
       cobros: [cobro({}), cobro({ cobro_id: 'C3', forma_pago: 'CREDITO', dias_vencimiento: 30 })],
     };
-    expect(() => construirPayload(mezclado, empresa, cliente, clasificacion, 39418.53)).toThrow(/forma_pago/);
+    expect(() => construirPayload(mezclado, empresa, cliente, 39418.53)).toThrow(/forma_pago/);
   });
 
   it('usa vencimiento a crédito cuando corresponde', () => {
@@ -72,7 +71,7 @@ describe('construirPayload', () => {
       ...grupo,
       cobros: [cobro({ forma_pago: 'CREDITO', dias_vencimiento: 30, moneda: 'CLP', monto_neto: 100000 })],
     };
-    const p = construirPayload(credito, empresa, cliente, clasificacion, null);
+    const p = construirPayload(credito, empresa, cliente, null);
     expect(p.fecha_vencimiento).toBe('2026-08-04');
   });
 });
@@ -80,12 +79,12 @@ describe('construirPayload', () => {
 // Multi-emisor: la ciudad del emisor viaja en el payload (y entra al hash),
 // no en la configuración del adapter, que antes tomaba la del primer emisor.
 describe('construirPayload y la ciudad del emisor', () => {
-  it('copia ciudadEmisor de la clasificación al payload', () => {
-    const p = construirPayload(grupo, empresa, cliente, { ...clasificacion, ciudadEmisor: 'Santiago' }, 39418.53);
+  it('copia la ciudad de la empresa al payload', () => {
+    const p = construirPayload(grupo, { ...empresa, ciudad_emisor: 'Santiago' }, cliente, 39418.53);
     expect(p.ciudad_emisor).toBe('Santiago');
   });
 
-  it('queda null cuando la clasificación no la trae', () => {
-    expect(construirPayload(grupo, empresa, cliente, clasificacion, 39418.53).ciudad_emisor).toBeNull();
+  it('queda null cuando la empresa no la trae', () => {
+    expect(construirPayload(grupo, empresa, cliente, 39418.53).ciudad_emisor).toBeNull();
   });
 });

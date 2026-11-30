@@ -5,6 +5,7 @@ import { fechaVencimiento } from './fechas.js';
 import type { Cliente, Empresa, InvoicePayload, LineaFactura } from './tipos.js';
 import { parsearDestinatarios } from './validacion.js';
 
+/** Forma de `config.emisores[empresa_id]`: la clasificación SII cuando los maestros viven en el libro. */
 export interface ClasificacionEmisor {
   tipoVenta: string;
   tipoCompra: string;
@@ -15,7 +16,6 @@ export function construirPayload(
   grupo: GrupoFacturable,
   empresa: Empresa,
   cliente: Cliente,
-  clasificacion: ClasificacionEmisor,
   valorUf: number | null,
 ): InvoicePayload {
   const formasPago = new Set(grupo.cobros.map((c) => c.forma_pago));
@@ -67,9 +67,9 @@ export function construirPayload(
     fecha_emision: grupo.fechaProgramada,
     fecha_vencimiento: fechaVencimiento(grupo.fechaProgramada, primero.forma_pago, primero.dias_vencimiento),
     forma_pago: primero.forma_pago,
-    tipo_venta: clasificacion.tipoVenta,
-    tipo_compra: clasificacion.tipoCompra,
-    ciudad_emisor: clasificacion.ciudadEmisor ?? null,
+    tipo_venta: empresa.tipo_venta,
+    tipo_compra: empresa.tipo_compra,
+    ciudad_emisor: empresa.ciudad_emisor,
     valor_uf: requiereUf ? valorUf : null,
     lineas,
     neto_clp: totales.netoClp,

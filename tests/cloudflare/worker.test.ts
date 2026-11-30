@@ -258,6 +258,18 @@ describe('Worker /api', () => {
   });
 });
 
+describe('Worker /api/crear-factura y empresa_id', () => {
+  it('copia empresa_id del payload a la columna, para filtrar la auditoría por emisor', async () => {
+    const cf = crearCloudflareFalso();
+    const payload = { factura_id: 'PUNTUAL:EMP-002:CLI-001:2026-11-30:9', empresa_id: 'EMP-002', lineas: [
+      { cobro_id: 'TG-9', descripcion: 'x', moneda: 'CLP', monto_neto_original: 1, cantidad: 1, precio_unitario_clp: 1, total_linea_clp: 1 },
+    ] };
+    await cf.api.crearFactura(JSON.stringify(payload), 'hash');
+    const fila = cf.db.prepare('SELECT empresa_id FROM invoice_runs WHERE factura_id = ?').get(payload.factura_id);
+    expect(fila).toEqual({ empresa_id: 'EMP-002' });
+  });
+});
+
 describe('AlmacenPdfR2', () => {
   it('sube con la clave relativa, devuelve r2:// y jamás sobrescribe un folio', async () => {
     const { api, objetos } = crearCloudflareFalso();

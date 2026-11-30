@@ -9,6 +9,7 @@ import { AlmacenPdfLocal } from '../../src/services/almacen-pdf.js';
 import { AprobacionRemota } from '../../src/services/aprobacion.js';
 import { verificarToken } from '../../src/services/token-aprobacion.js';
 import type { Dependencias } from '../../src/cli/comandos.js';
+import { MaestrosExcel } from '../../src/store/maestros-excel.js';
 import type { CanalNotificacion } from '../../src/services/notificador.js';
 
 const filasEmpresas = [
@@ -32,13 +33,14 @@ function depsNube(): Dependencias {
     tblCobrosRecurrentes: filasCobros,
     tblFacturas: [],
   };
+  const excel = {
+    leerTabla: vi.fn(async (nombre: string) => tablas[nombre] ?? []),
+    agregarFilaFacturas: vi.fn(async () => undefined),
+    actualizarFilaFacturas: vi.fn(async () => undefined),
+  };
   return {
     store,
-    excel: {
-      leerTabla: vi.fn(async (nombre: string) => tablas[nombre] ?? []),
-      agregarFilaFacturas: vi.fn(async () => undefined),
-      actualizarFilaFacturas: vi.fn(async () => undefined),
-    } as never,
+    maestros: new MaestrosExcel(excel as never, { E1: { tipoVenta: 'Del Giro', tipoCompra: 'Del Giro' } }),
     uf: { obtenerValorUf: vi.fn() } as never,
     sii: {
       abrirYPreparar: vi.fn(),
@@ -49,7 +51,6 @@ function depsNube(): Dependencias {
     } as never,
     correo: { enviarFactura: vi.fn(async () => undefined) } as never,
     aprobacion: new AprobacionRemota(store),
-    clasificaciones: { E1: { tipoVenta: 'Del Giro', tipoCompra: 'Del Giro' } },
     pdfs: new AlmacenPdfLocal(mkdtempSync(join(tmpdir(), 'clientes-'))),
     hoy: () => '2026-07-05',
   };

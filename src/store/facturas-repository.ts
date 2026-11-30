@@ -1,5 +1,6 @@
 // src/store/facturas-repository.ts
-import type { ExcelAdapter, FilaFacturasExcel } from '../adapters/excel/excel-adapter.js';
+import type { FilaFacturasExcel } from '../adapters/excel/excel-adapter.js';
+import type { IMaestros } from './maestros.js';
 import type { Estado, InvoicePayload } from '../domain/tipos.js';
 import type { IAuditStore } from './audit-store.js';
 
@@ -26,19 +27,21 @@ export function filaExcelDesdePayload(payload: InvoicePayload, estado: Estado): 
 export class FacturasRepository {
   constructor(
     private readonly store: IAuditStore,
-    private readonly excel: ExcelAdapter,
+    private readonly maestros: IMaestros,
   ) {}
 
   async registrarBorrador(payload: InvoicePayload): Promise<void> {
-    await this.excel.agregarFilaFacturas(filaExcelDesdePayload(payload, 'BORRADOR'));
+    await this.maestros.reflejarFactura(filaExcelDesdePayload(payload, 'BORRADOR'));
   }
 
   async reflejar(facturaId: string, cambios: Partial<FilaFacturasExcel>): Promise<void> {
-    await this.excel.actualizarFilaFacturas(facturaId, cambios);
+    await this.maestros.actualizarFactura(facturaId, cambios);
   }
 
+  /** Cruza el espejo con la auditoría. Sin espejo (D1) no hay nada que cruzar. */
   async reconciliar(): Promise<void> {
-    const filas = await this.excel.leerTabla('tblFacturas');
+    if (!this.maestros.tieneEspejo) return;
+    const filas = await this.maestros.listarEspejo();
     const porId = new Map(filas.map((f) => [f.factura_id as string, f]));
 
     for (const [facturaId, fila] of porId) {

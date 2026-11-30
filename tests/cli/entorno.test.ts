@@ -10,6 +10,8 @@ import { AuditStoreSupabase } from '../../src/store/audit-store-supabase.js';
 import { AlmacenPdfLocal, AlmacenPdfR2, AlmacenPdfSupabase } from '../../src/services/almacen-pdf.js';
 import { AuditStoreCloudflare } from '../../src/store/audit-store-cloudflare.js';
 import { SolicitudesCloudflare } from '../../src/store/solicitudes-cloudflare.js';
+import { MaestrosD1 } from '../../src/store/maestros-d1.js';
+import { MaestrosExcel } from '../../src/store/maestros-excel.js';
 
 const RUTA_DATOS_PRUEBA = `.data-prueba-entorno-${process.pid}`;
 
@@ -27,7 +29,7 @@ const CONFIG_PRUEBA = JSON.stringify({
 
 const CLAVES_ENTORNO = [
   'AGENTE_CONFIG_JSON', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'GRAPH_CLIENT_SECRET', 'CF_API_URL', 'CF_API_TOKEN',
-  'AGENTE_MODO',
+  'AGENTE_MODO', 'AGENTE_MAESTROS',
 ] as const;
 const respaldo = Object.fromEntries(CLAVES_ENTORNO.map((k) => [k, process.env[k]]));
 
@@ -123,9 +125,30 @@ describe('armarDependencias', () => {
       // La clave del SII es de la persona que entra (usuario autorizado en
       // cada empresa), no de un emisor: la cuenta del llavero ya no es EMP-1.
       expect(entorno.cuentaSii).toBe('operador');
+      // Los maestros viven en D1 por omisión en la nube; el libro queda para sync-maestros.
+      expect(entorno.deps.maestros).toBeInstanceOf(MaestrosD1);
+      expect(entorno.maestrosD1).toBeInstanceOf(MaestrosD1);
     } finally {
       await cerrar(entorno);
     }
+  });
+
+  it('AGENTE_MAESTROS=excel mantiene el libro como maestro en la nube; AGENTE_MAESTROS=d1 sin Cloudflare lanza', async () => {
+    process.env.AGENTE_CONFIG_JSON = CONFIG_PRUEBA;
+    process.env.CF_API_URL = 'https://agente.workers.dev';
+    process.env.CF_API_TOKEN = 'token-de-prueba';
+    process.env.GRAPH_CLIENT_SECRET = 'secreto-de-prueba';
+    process.env.AGENTE_MAESTROS = 'excel';
+    const entorno = await armarDependencias();
+    try {
+      expect(entorno.deps.maestros).toBeInstanceOf(MaestrosExcel);
+    } finally {
+      await cerrar(entorno);
+    }
+    delete process.env.CF_API_URL;
+    delete process.env.CF_API_TOKEN;
+    process.env.AGENTE_MAESTROS = 'd1';
+    await expect(armarDependencias()).rejects.toThrow(/AGENTE_MAESTROS=d1/);
   });
 
   it('en modo nube Supabase (plan B explícito) elige AuditStoreSupabase, AlmacenPdfSupabase y Graph app-only', async () => {
@@ -161,6 +184,8 @@ describe('armarDependencias', () => {
       expect(entorno.deps.store).toBeInstanceOf(AuditStore);
       expect(entorno.deps.pdfs).toBeInstanceOf(AlmacenPdfLocal);
       expect(entorno.appOnly).toBe(false);
+      expect(entorno.deps.maestros).toBeInstanceOf(MaestrosExcel);
+      expect(entorno.maestrosD1).toBeNull();
     } finally {
       await cerrar(entorno);
     }

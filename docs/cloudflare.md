@@ -103,6 +103,39 @@ Cuando el ciclo del día 25 haya funcionado en Cloudflare:
 - Borrar los secretos `SUPABASE_URL` y `SUPABASE_SERVICE_ROLE_KEY` de GitHub.
 - Pausar o eliminar el proyecto `agente-factura-sii` en Supabase.
 
+## Maestros en D1 (multi-emisor, desde el 30-11-2026)
+
+Desde la etapa 2b del plan multi-emisor las empresas emisoras, sus clientes y
+sus cobros recurrentes viven en D1 (migración `0003_maestros_multiempresa.sql`:
+tablas `empresas`, `clientes` con clave `(empresa_id, cliente_id)` y
+`cobros_recurrentes`, más la columna `empresa_id` en `invoice_runs`). El libro
+de OneDrive queda como herramienta de carga y como modo local.
+
+| Variable | Efecto |
+|---|---|
+| `AGENTE_MAESTROS` ausente | D1 en modo Cloudflare, libro en local |
+| `AGENTE_MAESTROS=excel` | Mantiene el libro como maestro también en la nube (transición) |
+| `AGENTE_MAESTROS=d1` | Exige el modo Cloudflare; útil para forzarlo en local con credenciales |
+
+Con los maestros en D1 no hay espejo `tblFacturas` (la auditoría ya es la
+vista) y el preflight deja de exigir el libro; Graph sigue haciendo falta para
+el correo.
+
+Puesta en marcha, una sola vez y en este orden:
+
+1. `cd cloudflare && npx wrangler d1 migrations apply agente-factura-sii --remote`
+   (aplica la 0003; la columna `empresa_id` se rellena desde los payloads).
+2. Desplegar el Worker (Actions → "Desplegar Worker").
+3. Con `AGENTE_MAESTROS=excel` todavía vigente, `pnpm agent sync-maestros`
+   copia el libro a D1 (upserts: se puede repetir). Cada cliente del libro
+   queda bajo todas las empresas activas del libro, porque el libro no
+   distingue empresa.
+4. Quitar `AGENTE_MAESTROS` (o ponerlo en `d1`) y verificar con
+   `pnpm agent prepare --mode simulation --date <fecha>` que prepara lo mismo.
+5. Empresas nuevas: `pnpm agent empresa-nueva --id EMP-002 --rut … --razon-social … --email-remitente … --email-copia … [--ciudad …]`.
+   Antes de emitir por ella, el operador debe ser usuario autorizado de esa
+   empresa en el SII y un `preview-sii` debe mostrar el formulario con su RUT.
+
 ## Importante: hacer el corte antes del próximo ciclo
 
 D1 tiene una copia de Supabase tomada el 15-10-2026. Los workflows que hoy

@@ -29,6 +29,9 @@ import { AuditStoreCloudflare } from '../store/audit-store-cloudflare.js';
 import { SolicitudesCloudflare } from '../store/solicitudes-cloudflare.js';
 import { SolicitudesSupabase, type RepoSolicitudes } from '../store/solicitudes-supabase.js';
 import { FacturasRepository } from '../store/facturas-repository.js';
+import type { IMaestros } from '../store/maestros.js';
+import { MaestrosExcel } from '../store/maestros-excel.js';
+import { MaestrosD1 } from '../store/maestros-d1.js';
 import { conBloqueo } from './lock.js';
 import type { Dependencias } from './comandos.js';
 import { logger } from '../services/logger.js';
@@ -80,6 +83,19 @@ export const esNubeSupabase = (): boolean => {
 };
 export const esNube = (): boolean => esNubeCloudflare() || esNubeSupabase();
 
+/**
+ * Dónde viven empresas, clientes y cobros. Por omisión, D1 en modo Cloudflare
+ * y el libro de OneDrive en local; `AGENTE_MAESTROS=excel` mantiene el libro
+ * también en la nube (transición hasta cargar D1 con `sync-maestros`).
+ */
+export function origenMaestros(cloudflare: boolean): 'excel' | 'd1' {
+  const pedido = process.env.AGENTE_MAESTROS;
+  if (pedido === undefined) return cloudflare ? 'd1' : 'excel';
+  if (pedido !== 'excel' && pedido !== 'd1') throw new Error(`AGENTE_MAESTROS desconocido: "${pedido}" (excel o d1)`);
+  if (pedido === 'd1' && !cloudflare) throw new Error('AGENTE_MAESTROS=d1 exige el modo Cloudflare (CF_API_URL + CF_API_TOKEN)');
+  return pedido;
+}
+
 // Cache de tokens Microsoft cifrado (la llave vive en el llavero): evita
 // repetir el código de dispositivo en cada comando.
 export function cachePluginMsal(rutaDatos: string) {
@@ -101,6 +117,10 @@ export interface Entorno {
   supabase: SupabaseClient | null;
   /** Repositorio de solicitudes /factura de Telegram; null en modo local. */
   solicitudes: RepoSolicitudes | null;
+  /** El libro de OneDrive, siempre disponible (lo usa `sync-maestros` para cargar D1). */
+  excel: ExcelAdapter;
+  /** D1 como maestro, solo en modo Cloudflare; lo usan `sync-maestros` y `empresa-nueva`. */
+  maestrosD1: MaestrosD1 | null;
 }
 
 export async function armarDependencias(): Promise<Entorno> {
@@ -142,6 +162,9 @@ export async function armarDependencias(): Promise<Entorno> {
     : supabase
       ? new SolicitudesSupabase(supabase)
       : null;
+  const maestrosD1 = cloudflare ? new MaestrosD1(cloudflare) : null;
+  const maestros: IMaestros =
+    origenMaestros(cloudflare !== null) === 'd1' && maestrosD1 ? maestrosD1 : new MaestrosExcel(excel, config.emisores);
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   const io = {
     pregunta: (mensaje: string) =>
@@ -154,7 +177,7 @@ export async function armarDependencias(): Promise<Entorno> {
   };
   const deps: Dependencias = {
     store,
-    excel,
+    maestros,
     uf: new UfProvider(),
     sii: new SiiAdapterPlaywright({
       dirEvidencia: join(rutaDatos, 'evidence'),
@@ -166,11 +189,13 @@ export async function armarDependencias(): Promise<Entorno> {
     }),
     correo: new MailService(graph, config.buzonPrincipal),
     aprobacion: new ApprovalService(io, () => new Date(), userInfo().username),
-    clasificaciones: config.emisores,
     pdfs,
     hoy: () => new Date().toISOString().slice(0, 10),
   };
-  return { deps, repo: new FacturasRepository(store, excel), cuentaSii: CUENTA_OPERADOR, graph, config, rutaDatos, rl, appOnly, supabase, solicitudes };
+  return {
+    deps, repo: new FacturasRepository(store, maestros), cuentaSii: CUENTA_OPERADOR, graph, config, rutaDatos, rl, appOnly,
+    supabase, solicitudes, excel, maestrosD1,
+  };
 }
 
 export interface OpcionesEntorno {
@@ -192,6 +217,8 @@ export async function conEntorno(
         appOnly,
         verificarRutaClientes: !esNube(),
         verificarSecretoSii: opciones.usaSii ?? true,
+        // Con los maestros en D1 el libro ya no es necesario para operar.
+        verificarLibro: deps.maestros.tieneEspejo,
       });
       if (!chequeo.ok) {
         throw new Error(`Preflight falló:\n- ${chequeo.fallas.join('\n- ')}`);

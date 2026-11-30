@@ -1,10 +1,10 @@
 // src/cli/comandos.ts
 import { hashPayload } from '../domain/hash.js';
 import { agruparCobros } from '../domain/agrupacion.js';
-import { construirPayload, type ClasificacionEmisor } from '../domain/motor.js';
-import { esquemaCliente, esquemaCobro, esquemaEmpresa, type ClienteValidado, type EmpresaValidada } from '../domain/validacion.js';
-import type { InvoicePayload } from '../domain/tipos.js';
-import type { ExcelAdapter } from '../adapters/excel/excel-adapter.js';
+import { construirPayload } from '../domain/motor.js';
+import type { Cliente, Empresa, InvoicePayload } from '../domain/tipos.js';
+import type { FilaFacturasExcel } from '../adapters/excel/excel-adapter.js';
+import type { IMaestros } from '../store/maestros.js';
 import type { UfProvider } from '../adapters/uf/uf-provider.js';
 import { EmisionConfirmadaSinPdfError, type ISiiAdapter } from '../adapters/sii/sii-adapter.js';
 import type { MailService } from '../services/correo.js';
@@ -30,14 +30,28 @@ import { logger } from '../services/logger.js';
 
 export interface Dependencias {
   store: IAuditStore;
-  excel: ExcelAdapter;
+  /** Empresas, clientes y cobros (libro de OneDrive o D1) y el espejo de facturas si lo hay. */
+  maestros: IMaestros;
   uf: UfProvider;
   sii: ISiiAdapter;
   correo: MailService;
   aprobacion: IAprobacion;
-  clasificaciones: Record<string, ClasificacionEmisor>;
   pdfs: AlmacenPdf;
   hoy: () => string;
+}
+
+/**
+ * Clientes por empresa, leídos una sola vez por corrida. El libro no distingue
+ * empresa (tblClientes es global): ahí la lista es una sola, o dos altas del
+ * mismo lote para empresas distintas sacarían el mismo correlativo.
+ */
+async function clientesDe(deps: Dependencias, cache: Map<string, Cliente[]>, empresaId: string): Promise<Cliente[]> {
+  const clave = deps.maestros.origen === 'excel' ? '*' : empresaId;
+  const en = cache.get(clave);
+  if (en) return en;
+  const clientes = await deps.maestros.listarClientes(empresaId);
+  cache.set(clave, clientes);
+  return clientes;
 }
 
 export interface ResultadoPrepare {
@@ -49,9 +63,9 @@ export interface ResultadoPrepare {
 
 export async function ejecutarPrepare(deps: Dependencias, fecha?: string): Promise<ResultadoPrepare> {
   const fechaObjetivo = fecha ?? deps.hoy();
-  const empresas = (await deps.excel.leerTabla('tblEmpresas')).map((f) => esquemaEmpresa.parse(f));
-  const clientes = (await deps.excel.leerTabla('tblClientes')).map((f) => esquemaCliente.parse(f));
-  const cobros = (await deps.excel.leerTabla('tblCobrosRecurrentes')).map((f) => esquemaCobro.parse(f));
+  const empresas = await deps.maestros.listarEmpresas();
+  const cobros = await deps.maestros.listarCobros();
+  const clientesPorEmpresa = new Map<string, Cliente[]>();
 
   const { grupos, bloqueados, atrasados } = agruparCobros(cobros, fechaObjetivo, deps.hoy());
   const resultado: ResultadoPrepare = {
@@ -67,14 +81,15 @@ export async function ejecutarPrepare(deps: Dependencias, fecha?: string): Promi
       continue;
     }
     const empresa = empresas.find((e) => e.empresa_id === grupo.empresaId && e.activo);
-    const cliente = clientes.find((c) => c.cliente_id === grupo.clienteId && c.activo);
-    const clasificacion = deps.clasificaciones[grupo.empresaId];
-    if (!empresa || !cliente || !clasificacion) {
+    const cliente = (await clientesDe(deps, clientesPorEmpresa, grupo.empresaId)).find(
+      (c) => c.cliente_id === grupo.clienteId && c.activo,
+    );
+    if (!empresa || !cliente) {
       throw new Error(`Datos maestros incompletos para el grupo ${grupo.clave}`);
     }
     const requiereUf = grupo.cobros.some((c) => c.moneda === 'UF');
     const uf = requiereUf ? await deps.uf.obtenerValorUf(grupo.fechaProgramada) : null;
-    const payload = construirPayload(grupo, empresa, cliente, clasificacion, uf?.valor ?? null);
+    const payload = construirPayload(grupo, empresa, cliente, uf?.valor ?? null);
     await deps.store.crearFactura(payload, hashPayload(payload));
     // Diseño §5 UfProvider: la procedencia del valor UF (valor, fecha, URL de
     // origen y momento de consulta) queda auditada en state_events.
@@ -83,7 +98,7 @@ export async function ejecutarPrepare(deps: Dependencias, fecha?: string): Promi
       : 'preparación en simulación';
     if (uf) logger.info({ facturaId: payload.factura_id, uf }, 'valor UF registrado con procedencia');
     await deps.store.registrarTransicion(payload.factura_id, 'PENDIENTE_APROBACION', detalle);
-    await deps.excel.agregarFilaFacturas(filaExcelDesdePayload(payload, 'PENDIENTE_APROBACION'));
+    await deps.maestros.reflejarFactura(filaExcelDesdePayload(payload, 'PENDIENTE_APROBACION'));
     resultado.preparadas.push(payload.factura_id);
   }
 
@@ -92,19 +107,15 @@ export async function ejecutarPrepare(deps: Dependencias, fecha?: string): Promi
 }
 
 /**
- * Refleja cambios en Excel dentro de una rama de error SIN enmascarar el
- * error original: si Excel falla, se registra una advertencia (redactada por
- * el hook del logger) y el flujo continúa hacia el rethrow del error real.
+ * Refleja cambios en el espejo dentro de una rama de error SIN enmascarar el
+ * error original: si el espejo falla, se registra una advertencia (redactada
+ * por el hook del logger) y el flujo continúa hacia el rethrow del error real.
  */
-async function reflejarErrorEnExcel(
-  deps: Dependencias,
-  facturaId: string,
-  cambios: Parameters<ExcelAdapter['actualizarFilaFacturas']>[1],
-): Promise<void> {
+async function reflejarError(deps: Dependencias, facturaId: string, cambios: Partial<FilaFacturasExcel>): Promise<void> {
   try {
-    await deps.excel.actualizarFilaFacturas(facturaId, cambios);
+    await deps.maestros.actualizarFactura(facturaId, cambios);
   } catch (error) {
-    logger.warn(`No se pudo reflejar ${facturaId} en Excel: ${(error as Error).message}`);
+    logger.warn(`No se pudo reflejar ${facturaId} en el espejo: ${(error as Error).message}`);
   }
 }
 
@@ -135,7 +146,7 @@ export async function ejecutarPreviewSii(deps: Dependencias, facturaId: string):
   const preview = await deps.sii.extraerPreview(payload);
   if (!preview.coinciden) {
     await deps.store.registrarTransicion(facturaId, 'REQUIERE_REVISION', preview.diferencias.join(' | '));
-    await reflejarErrorEnExcel(deps, facturaId, { estado: 'REQUIERE_REVISION', error: preview.diferencias.join(' | ') });
+    await reflejarError(deps, facturaId, { estado: 'REQUIERE_REVISION', error: preview.diferencias.join(' | ') });
     throw new Error(`Los totales del SII no coinciden: ${preview.diferencias.join(' | ')}`);
   }
   logger.info({ facturaId, totales: preview.totales }, 'vista previa SII coincide; detenido antes de emitir');
@@ -159,7 +170,7 @@ export async function ejecutarEmit(deps: Dependencias, facturaId: string): Promi
   const preview = await deps.sii.extraerPreview(payload);
   if (!preview.coinciden) {
     await deps.store.registrarTransicion(facturaId, 'REQUIERE_REVISION', preview.diferencias.join(' | '));
-    await reflejarErrorEnExcel(deps, facturaId, { estado: 'REQUIERE_REVISION', error: preview.diferencias.join(' | ') });
+    await reflejarError(deps, facturaId, { estado: 'REQUIERE_REVISION', error: preview.diferencias.join(' | ') });
     throw new Error(`Los totales del SII no coinciden; REQUIERE_REVISION: ${preview.diferencias.join(' | ')}`);
   }
 
@@ -198,7 +209,7 @@ export async function ejecutarEmit(deps: Dependencias, facturaId: string): Promi
       await deps.store.registrarTransicion(facturaId, 'EMITIDA', `folio ${error.folio}`);
       await deps.store.guardarFolio(facturaId, error.folio);
       await deps.store.registrarTransicion(facturaId, 'ERROR_REINTENTABLE', detalle);
-      await reflejarErrorEnExcel(deps, facturaId, {
+      await reflejarError(deps, facturaId, {
         estado: 'ERROR_REINTENTABLE', folio_sii: error.folio, error: detalle,
       });
       throw error;
@@ -221,7 +232,7 @@ export async function ejecutarEmit(deps: Dependencias, facturaId: string): Promi
     // evidencia de que el documento existe y no puede perderse.
     if (folioExistente) await deps.store.guardarFolio(facturaId, folioExistente);
     await deps.store.registrarTransicion(facturaId, 'REQUIERE_REVISION', detalle);
-    await reflejarErrorEnExcel(deps, facturaId, {
+    await reflejarError(deps, facturaId, {
       estado: 'REQUIERE_REVISION',
       error: detalle,
       ...(folioExistente ? { folio_sii: folioExistente } : {}),
@@ -237,7 +248,7 @@ export async function ejecutarEmit(deps: Dependencias, facturaId: string): Promi
     rutaFinal = await deps.pdfs.guardarFactura(payload.empresa_id, carpeta, payload.fecha_emision, emision.folio, emision.pdf);
   } catch (error) {
     await deps.store.registrarTransicion(facturaId, 'ERROR_REINTENTABLE', `PDF: ${(error as Error).message}`);
-    await reflejarErrorEnExcel(deps, facturaId, { estado: 'ERROR_REINTENTABLE', folio_sii: emision.folio, error: (error as Error).message });
+    await reflejarError(deps, facturaId, { estado: 'ERROR_REINTENTABLE', folio_sii: emision.folio, error: (error as Error).message });
     throw error;
   }
   await deps.store.guardarRutaPdf(facturaId, rutaFinal);
@@ -257,13 +268,13 @@ export async function ejecutarEmit(deps: Dependencias, facturaId: string): Promi
   } catch (error) {
     await deps.store.registrarIntentoCorreo(facturaId, false, (error as Error).message);
     await deps.store.registrarTransicion(facturaId, 'ERROR_REINTENTABLE', `correo: ${(error as Error).message}`);
-    await reflejarErrorEnExcel(deps, facturaId, {
+    await reflejarError(deps, facturaId, {
       estado: 'ERROR_REINTENTABLE', folio_sii: emision.folio, pdf_path: rutaFinal, error: (error as Error).message,
     });
     throw error;
   }
   await deps.store.registrarTransicion(facturaId, 'ENVIADA', 'correo enviado');
-  await deps.excel.actualizarFilaFacturas(facturaId, {
+  await deps.maestros.actualizarFactura(facturaId, {
     estado: 'ENVIADA', folio_sii: emision.folio, pdf_path: rutaFinal,
     aprobada_por: aprobacion.actor, fecha_aprobacion: aprobacion.fecha,
     fecha_envio: new Date().toISOString(), error: '',
@@ -285,7 +296,7 @@ export async function ejecutarCancel(deps: Dependencias, facturaId: string, moti
     );
   }
   await deps.store.registrarTransicion(facturaId, 'CANCELADA', motivoLimpio);
-  await reflejarErrorEnExcel(deps, facturaId, { estado: 'CANCELADA', error: motivoLimpio });
+  await reflejarError(deps, facturaId, { estado: 'CANCELADA', error: motivoLimpio });
   logger.info({ facturaId, motivo: motivoLimpio }, 'factura cancelada; ninguna ruta automática puede retomarla');
 }
 
@@ -352,9 +363,10 @@ export interface ResultadoSolicitudes {
  */
 async function altaClientePuntual(
   deps: Dependencias,
-  clientes: ClienteValidado[],
+  empresaId: string,
+  clientes: Cliente[],
   { rut, email, razonSocial }: SolicitudClienteParseada,
-): Promise<ClienteValidado> {
+): Promise<Cliente> {
   const yaExiste = clientes.find((c) => c.rut_cliente === rut);
   if (yaExiste) {
     throw new Error(
@@ -362,7 +374,7 @@ async function altaClientePuntual(
         `Factúrale con: /factura ${yaExiste.cliente_id} <monto> <descripción>`,
     );
   }
-  const cliente: ClienteValidado = {
+  const cliente: Cliente = {
     cliente_id: siguienteClienteId(clientes.map((c) => c.cliente_id)),
     razon_social: razonSocial,
     nombre_carpeta: carpetaDesdeRazonSocial(razonSocial),
@@ -374,10 +386,7 @@ async function altaClientePuntual(
     ciudad: '',
     activo: true,
   };
-  await deps.excel.agregarFilaClientes({
-    ...cliente,
-    activo: 'TRUE',
-  });
+  await deps.maestros.agregarCliente(empresaId, cliente);
   return cliente;
 }
 
@@ -395,10 +404,11 @@ async function altaClientePuntual(
  */
 async function resolverOCrearReceptor(
   deps: Dependencias,
-  clientes: ClienteValidado[],
+  empresaId: string,
+  clientes: Cliente[],
   receptor: ReceptorSolicitado,
-): Promise<{ cliente: ClienteValidado; creado: boolean }> {
-  const conCorreoDelMensaje = (cliente: ClienteValidado): ClienteValidado =>
+): Promise<{ cliente: Cliente; creado: boolean }> {
+  const conCorreoDelMensaje = (cliente: Cliente): Cliente =>
     receptor.email ? { ...cliente, email_facturacion: receptor.email } : cliente;
   if (receptor.tipo === 'existente') {
     return { cliente: conCorreoDelMensaje(resolverCliente(clientes, receptor.clienteTexto)), creado: false };
@@ -424,7 +434,7 @@ async function resolverOCrearReceptor(
         `/factura ${receptor.rut} <correo> "${receptor.razonSocial}" <monto> <descripción>`,
     );
   }
-  const nuevo = await altaClientePuntual(deps, clientes, {
+  const nuevo = await altaClientePuntual(deps, empresaId, clientes, {
     rut: receptor.rut,
     email: receptor.email,
     razonSocial: receptor.razonSocial,
@@ -439,14 +449,14 @@ async function resolverOCrearReceptor(
  * primera": una factura emitida por el emisor equivocado es un documento
  * tributario real a nombre de otro.
  */
-function empresaDeLaSolicitud(empresas: EmpresaValidada[], empresaId: string | null): EmpresaValidada {
+function empresaDeLaSolicitud(empresas: Empresa[], empresaId: string | null): Empresa {
   const activas = empresas.filter((e) => e.activo);
   if (empresaId) {
     const elegida = activas.find((e) => e.empresa_id === empresaId);
     if (!elegida) throw new Error(`La empresa ${empresaId} no existe o está inactiva en el maestro de empresas.`);
     return elegida;
   }
-  if (activas.length === 1) return activas[0] as EmpresaValidada;
+  if (activas.length === 1) return activas[0] as Empresa;
   if (activas.length === 0) throw new Error('No hay empresa activa en el maestro de empresas');
   throw new Error(
     `Hay ${activas.length} empresas activas (${activas.map((e) => e.empresa_id).join(', ')}) y la solicitud no indica ` +
@@ -471,15 +481,19 @@ export async function ejecutarProcesarSolicitudes(
   const pendientes = await solicitudes.pendientes();
   if (pendientes.length === 0) return resultado;
 
-  const empresas = (await deps.excel.leerTabla('tblEmpresas')).map((f) => esquemaEmpresa.parse(f));
-  const clientes = (await deps.excel.leerTabla('tblClientes')).map((f) => esquemaCliente.parse(f));
+  const empresas = await deps.maestros.listarEmpresas();
+  // Los clientes se leen una vez por empresa y por lote; las altas del lote se
+  // agregan en memoria para que una /factura que venga justo después las vea.
+  const clientesPorEmpresa = new Map<string, Cliente[]>();
 
   for (const solicitud of pendientes) {
     try {
+      // La empresa se resuelve ANTES de dar de alta a nadie: una solicitud
+      // rechazada por empresa ambigua no debe dejar un cliente nuevo en el maestro.
+      const empresa = empresaDeLaSolicitud(empresas, solicitud.empresa_id);
+      const clientes = await clientesDe(deps, clientesPorEmpresa, empresa.empresa_id);
       if (solicitud.texto.trim().startsWith('/cliente-nuevo')) {
-        const nuevo = await altaClientePuntual(deps, clientes, parsearSolicitudCliente(solicitud.texto));
-        // Se agrega en memoria para que una /factura de este mismo lote lo vea:
-        // las dos pueden llegar seguidas y el libro se leyó una sola vez arriba.
+        const nuevo = await altaClientePuntual(deps, empresa.empresa_id, clientes, parsearSolicitudCliente(solicitud.texto));
         clientes.push(nuevo);
         await solicitudes.marcarProcesada(solicitud.id, `CLIENTE:${nuevo.cliente_id}`);
         await canal.enviar(
@@ -492,18 +506,13 @@ export async function ejecutarProcesarSolicitudes(
         continue;
       }
       const parseada = interpretarSolicitud(solicitud.texto);
-      // La empresa se resuelve ANTES de dar de alta a nadie: una solicitud
-      // rechazada por empresa ambigua no debe dejar un cliente nuevo en el libro.
-      const empresa = empresaDeLaSolicitud(empresas, solicitud.empresa_id);
-      const { cliente, creado } = await resolverOCrearReceptor(deps, clientes, parseada.receptor);
+      const { cliente, creado } = await resolverOCrearReceptor(deps, empresa.empresa_id, clientes, parseada.receptor);
       if (creado) {
         // En memoria para que una /factura del mismo lote (al mismo RUT) lo vea.
         clientes.push(cliente);
         resultado.clientesCreados.push(cliente.cliente_id);
         logger.info({ clienteId: cliente.cliente_id, solicitud: solicitud.id }, 'cliente puntual dado de alta desde /factura');
       }
-      const clasificacion = deps.clasificaciones[empresa.empresa_id];
-      if (!clasificacion) throw new Error(`Sin clasificación SII para ${empresa.empresa_id}`);
 
       const fecha = deps.hoy();
       const clave = `PUNTUAL:${empresa.empresa_id}:${cliente.cliente_id}:${fecha}:${solicitud.id}`;
@@ -532,13 +541,13 @@ export async function ejecutarProcesarSolicitudes(
         cobros: [cobro],
       };
       const uf = parseada.moneda === 'UF' ? await deps.uf.obtenerValorUf(fecha) : null;
-      const payload = construirPayload(grupo, empresa, cliente, clasificacion, uf?.valor ?? null);
+      const payload = construirPayload(grupo, empresa, cliente, uf?.valor ?? null);
       await deps.store.crearFactura(payload, hashPayload(payload));
       const detalle = uf
         ? `solicitud Telegram #${solicitud.id}; UF ${uf.valor} (${uf.fecha}) de ${uf.url} consultada ${uf.consultadoEn}`
         : `solicitud Telegram #${solicitud.id}`;
       await deps.store.registrarTransicion(clave, 'PENDIENTE_APROBACION', detalle);
-      await deps.excel.agregarFilaFacturas(filaExcelDesdePayload(payload, 'PENDIENTE_APROBACION'));
+      await deps.maestros.reflejarFactura(filaExcelDesdePayload(payload, 'PENDIENTE_APROBACION'));
       await solicitudes.marcarProcesada(solicitud.id, clave);
       logger.info({ facturaId: clave, solicitud: solicitud.id }, 'solicitud Telegram convertida en factura pendiente');
       resultado.procesadas.push(clave);
@@ -628,7 +637,7 @@ export async function ejecutarRetryEmail(deps: Dependencias, facturaId: string):
     });
     await deps.store.registrarIntentoCorreo(facturaId, true, 'reintento exitoso');
     await deps.store.registrarTransicion(facturaId, 'ENVIADA', 'correo enviado en reintento');
-    await deps.excel.actualizarFilaFacturas(facturaId, {
+    await deps.maestros.actualizarFactura(facturaId, {
       estado: 'ENVIADA',
       folio_sii: fila.folio_sii,
       pdf_path: fila.pdf_path,
