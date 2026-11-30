@@ -4,6 +4,7 @@
 //   POST /aprobar             — confirma la aprobación (lo envía el botón; abrir el enlace no aprueba)
 //   POST /telegram-webhook    — bot de Telegram (ex Edge Function `telegram-webhook`)
 //   GET/POST /whatsapp-webhook — WhatsApp Cloud API de Meta (verificación + mensajes firmados)
+//   /api/v1/*                 — API del panel de Control Contable (Bearer EDIG_API_TOKEN + X-Usuario-Rut), ver api-v1.ts
 //   /api/*                    — API privada del agente (Bearer AGENT_API_TOKEN):
 //       POST /api/query                 consulta parametrizada contra D1
 //       POST /api/crear-factura         ex RPC crear_factura (atómica)
@@ -12,6 +13,8 @@
 //       PUT/GET /api/pdf?key=...        PDFs en R2 (ex bucket privado `facturas`; PUT nunca sobrescribe)
 // Los tipos de D1/R2 se declaran mínimos aquí para no depender de
 // @cloudflare/workers-types y poder probar este archivo con vitest.
+
+import { apiV1 } from './api-v1.js';
 
 export interface D1Result<T = Record<string, unknown>> {
   results: T[];
@@ -46,6 +49,8 @@ export interface Env {
   PDFS: R2Bucket;
   AGENT_API_TOKEN: string;
   APPROVAL_SECRET: string;
+  /** Token del panel de Control Contable (edig) para /api/v1; distinto del del agente. */
+  EDIG_API_TOKEN?: string;
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
@@ -695,7 +700,8 @@ export default {
     if (ruta === '/aprobar') return aprobar(req, env);
     if (ruta === '/telegram-webhook') return telegramWebhook(req, env);
   if (ruta === '/whatsapp-webhook') return whatsappWebhook(req, env);
-    if (ruta.startsWith('/api/')) return api(req, env, ruta);
+    if (ruta.startsWith('/api/v1/')) return apiV1(req, env, ruta);
+  if (ruta.startsWith('/api/')) return api(req, env, ruta);
     return new Response('agente-factura-sii', { status: 404 });
   },
 };

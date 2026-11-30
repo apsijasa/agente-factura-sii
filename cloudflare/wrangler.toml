@@ -18,6 +18,7 @@ bucket_name = "agente-factura-sii-facturas"
 # Secretos (NO van aquí). Cargarlos una vez con:
 #   npx wrangler secret put AGENT_API_TOKEN
 #   npx wrangler secret put APPROVAL_SECRET
+#   npx wrangler secret put EDIG_API_TOKEN      # lo usa Control Contable (edig) para /api/v1
 #   npx wrangler secret put TELEGRAM_BOT_TOKEN
 #   npx wrangler secret put TELEGRAM_CHAT_ID   # chat del operador (arranque); los demás usuarios van en la tabla usuarios
 #   npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
