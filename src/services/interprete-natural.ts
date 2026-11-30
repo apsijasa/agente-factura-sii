@@ -15,6 +15,17 @@ import { esCorreoValido, esquemaSolicitudPuntual } from '../domain/validacion.js
 import type { Moneda, ReceptorSolicitado, SolicitudFacturaPuntual } from '../domain/tipos.js';
 import { parsearMonto, parsearSolicitudFactura } from './solicitudes.js';
 
+/**
+ * Un rechazo deliberado (monto negativo, moneda extranjera, total con IVA, más
+ * de un monto o de un RUT, una tarifa, correo o RUT inválidos) NO es un fallo
+ * de comprensión: es la validación de los bordes diciendo que no. El respaldo
+ * con Claude (`interprete-claude.ts`) solo atiende los errores de "no entendí /
+ * me falta"; un RechazoDeliberado se devuelve tal cual, sin consultar a nadie.
+ * Codex (30-11-2026) demostró que sin esta distinción "-1000 pesos", "1000 USD"
+ * y "total con IVA 1000" terminaban aceptados como 1000 CLP vía Claude.
+ */
+export class RechazoDeliberado extends Error {}
+
 export const EJEMPLO_NATURAL =
   'Ejemplo: factura al rut 78123456-7 a nombre de Constructora Fulano SpA por el servicio de asesoría contable ' +
   'por un monto de 250000 y envíala al correo pagos@fulano.cl';
@@ -108,7 +119,7 @@ function extraerCorreo(texto: string): { email: string | null; texto: string } {
   const m = RE_TOKEN_CORREO.exec(texto);
   if (!m) return { email: null, texto };
   const email = m[0].replace(/[.,;:]+$/, '');
-  if (!esCorreoValido(email)) throw new Error(`Correo inválido: "${email}".\n${EJEMPLO_NATURAL}`);
+  if (!esCorreoValido(email)) throw new RechazoDeliberado(`Correo inválido: "${email}".\n${EJEMPLO_NATURAL}`);
   return { email, texto: enmascarar(texto, m.index, m.index + m[0].length) };
 }
 
@@ -131,16 +142,16 @@ function extraerRut(texto: string): { rut: string | null; texto: string } {
   const ocurrencias = [...conGuion, ...sinGuion];
   if (ocurrencias.length > 1) {
     const lista = ocurrencias.map((o) => o.crudo).join(' y ');
-    throw new Error(`Hay más de un RUT en el mensaje (${lista}); deja solo el del cliente.\n${EJEMPLO_NATURAL}`);
+    throw new RechazoDeliberado(`Hay más de un RUT en el mensaje (${lista}); deja solo el del cliente.\n${EJEMPLO_NATURAL}`);
   }
   const unica = ocurrencias[0];
   if (!unica) return { rut: null, texto };
   const rut = normalizarRutSuelto(unica.crudo);
   if (!rut || !esRutValido(rut)) {
-    throw new Error(`RUT inválido (dígito verificador no calza): "${unica.crudo}".\n${EJEMPLO_NATURAL}`);
+    throw new RechazoDeliberado(`RUT inválido (dígito verificador no calza): "${unica.crudo}".\n${EJEMPLO_NATURAL}`);
   }
   if (RE_RUT_REFERIDO.test(texto.slice(Math.max(0, unica.indice - 16), unica.indice))) {
-    throw new Error(
+    throw new RechazoDeliberado(
       `El RUT ${rut} parece parte de la descripción ("… del rut …"). Indica el del cliente con "al rut ${rut}".\n${EJEMPLO_NATURAL}`,
     );
   }
@@ -159,26 +170,26 @@ function montoDesde(g: Record<string, string | undefined>): MontoLeido {
   const unidad = (g['despues'] ?? g['antes'] ?? '').toUpperCase();
   const esUf = unidad === 'UF';
   if (esUf && /^\d{1,3}\.\d{3}$/.test(numero)) {
-    throw new Error(`En UF usa coma para los decimales ("${numero.replace('.', ',')} UF"): con punto no sé si "${numero}" es mil o uno coma.\n${EJEMPLO_NATURAL}`);
+    throw new RechazoDeliberado(`En UF usa coma para los decimales ("${numero.replace('.', ',')} UF"): con punto no sé si "${numero}" es mil o uno coma.\n${EJEMPLO_NATURAL}`);
   }
   const factor = g['mult'] ? (FACTORES[g['mult'].toLowerCase()] ?? 1) : 1;
   const valor = aNumero(numero) * factor;
   if (esUf) return parsearMonto(`${valor}UF`);
   if (!Number.isInteger(valor)) {
-    throw new Error(`El monto en pesos debe ser entero, sin decimales: "${numero}${g['mult'] ? ` ${g['mult']}` : ''}".\n${EJEMPLO_NATURAL}`);
+    throw new RechazoDeliberado(`El monto en pesos debe ser entero, sin decimales: "${numero}${g['mult'] ? ` ${g['mult']}` : ''}".\n${EJEMPLO_NATURAL}`);
   }
   return parsearMonto(String(valor));
 }
 
-function rechazarMontosQueNoSonNeto(texto: string): void {
+export function rechazarMontosQueNoSonNeto(texto: string): void {
   if (RE_MONEDA_EXTRANJERA.test(texto)) {
-    throw new Error(`Solo se factura en pesos o UF; no entiendo montos en otra moneda.\n${EJEMPLO_NATURAL}`);
+    throw new RechazoDeliberado(`Solo se factura en pesos o UF; no entiendo montos en otra moneda.\n${EJEMPLO_NATURAL}`);
   }
   if (RE_NEGATIVO.test(texto)) {
-    throw new Error(`Veo un monto negativo; una factura no puede tener monto negativo.\n${EJEMPLO_NATURAL}`);
+    throw new RechazoDeliberado(`Veo un monto negativo; una factura no puede tener monto negativo.\n${EJEMPLO_NATURAL}`);
   }
   if ((RE_IVA.test(texto) && !RE_IVA_PERMITIDO.test(texto)) || RE_BRUTO_INTRODUCE.test(texto)) {
-    throw new Error(
+    throw new RechazoDeliberado(
       'El monto debe ser el NETO, sin IVA (el agente agrega el 19 %). Si tienes el total con IVA, divídelo por 1,19 y ' +
         `manda el neto con "por un monto de …".\n${EJEMPLO_NATURAL}`,
     );
@@ -203,7 +214,7 @@ function extraerMonto(texto: string): { monto: MontoLeido | null; texto: string 
     for (const m of texto.matchAll(patron)) {
       const hasta = m.index + m[0].length;
       if (RE_TARIFA.test(texto.slice(hasta))) {
-        throw new Error(`"${m[0].trim()}${texto.slice(hasta).match(RE_TARIFA)?.[0] ?? ''}" parece una tarifa, no el total: manda el monto neto completo.\n${EJEMPLO_NATURAL}`);
+        throw new RechazoDeliberado(`"${m[0].trim()}${texto.slice(hasta).match(RE_TARIFA)?.[0] ?? ''}" parece una tarifa, no el total: manda el monto neto completo.\n${EJEMPLO_NATURAL}`);
       }
       candidatos.push({ ...montoDesde(m.groups ?? {}), desde: m.index, hasta });
     }
@@ -211,7 +222,7 @@ function extraerMonto(texto: string): { monto: MontoLeido | null; texto: string 
   const distintos = [...new Map(candidatos.map((c) => [`${c.moneda}:${c.monto}`, c])).values()];
   if (distintos.length > 1) {
     const lista = distintos.map(formatearMonto).join(' y ');
-    throw new Error(`Veo más de un monto (${lista}); deja solo uno.\n${EJEMPLO_NATURAL}`);
+    throw new RechazoDeliberado(`Veo más de un monto (${lista}); deja solo uno.\n${EJEMPLO_NATURAL}`);
   }
   const unico = distintos[0];
   if (!unico) return { monto: null, texto };
@@ -252,7 +263,7 @@ function capturarCampo(
 function extraerNombre(texto: string): ReturnType<typeof capturarCampo> {
   const formas = INICIOS_NOMBRE.filter((re) => re.test(texto)).length;
   if (formas > 1) {
-    throw new Error(`Indicaste al cliente de dos formas distintas ("cliente …", "a nombre de …"); deja solo una.\n${EJEMPLO_NATURAL}`);
+    throw new RechazoDeliberado(`Indicaste al cliente de dos formas distintas ("cliente …", "a nombre de …"); deja solo una.\n${EJEMPLO_NATURAL}`);
   }
   return capturarCampo(texto, INICIOS_NOMBRE, RE_LIMITE_NOMBRE);
 }
@@ -292,7 +303,7 @@ function errorDeCampos(campos: Campos, faltan: string[]): Error {
 
 function receptorDesde(campos: Campos): ReceptorSolicitado {
   if (campos.rut && campos.nombreEsCliente) {
-    throw new Error(
+    throw new RechazoDeliberado(
       `Dijiste "cliente ${campos.nombre}" y también un RUT (${campos.rut}); usa uno de los dos para que no haya duda ` +
         `de a quién se factura.\n${EJEMPLO_NATURAL}`,
     );
@@ -303,7 +314,7 @@ function receptorDesde(campos: Campos): ReceptorSolicitado {
 
 export function interpretarSolicitudNatural(texto: string): SolicitudFacturaPuntual {
   if (texto.length > LARGO_MAXIMO) {
-    throw new Error(`El mensaje es demasiado largo (${texto.length} caracteres); una solicitud cabe en una o dos líneas.\n${EJEMPLO_NATURAL}`);
+    throw new RechazoDeliberado(`El mensaje es demasiado largo (${texto.length} caracteres); una solicitud cabe en una o dos líneas.\n${EJEMPLO_NATURAL}`);
   }
   const campos = leerCampos(texto.trim());
   const faltan: string[] = [];

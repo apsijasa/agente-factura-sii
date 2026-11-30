@@ -18,12 +18,12 @@ function sembrar(db: import('better-sqlite3').Database) {
   `);
 }
 
-function mensaje(from: string, body: string, type = 'text'): string {
+function mensaje(from: string, body: string, type = 'text', id = 'wamid.1'): string {
   return JSON.stringify({
     object: 'whatsapp_business_account',
     entry: [{ id: '1', changes: [{ field: 'messages', value: {
       messaging_product: 'whatsapp', metadata: { phone_number_id: '555' },
-      messages: [{ from, id: 'wamid.1', timestamp: '1', type, ...(type === 'text' ? { text: { body } } : {}) }],
+      messages: [{ from, id, timestamp: '1', type, ...(type === 'text' ? { text: { body } } : {}) }],
     } }] }],
   });
 }
@@ -75,7 +75,7 @@ describe('Worker /whatsapp-webhook', () => {
     sembrar(cf.db);
     expect((await post(cf, mensaje('56999999999', 'factura por 1000'))).status).toBe(200);
     expect(meta).not.toHaveBeenCalled();
-    await post(cf, mensaje('56911112222', '', 'image'));
+    await post(cf, mensaje('56911112222', '', 'image', 'wamid.2'));
     expect(cf.db.prepare('SELECT count(*) AS n FROM solicitudes_facturas').get()).toEqual({ n: 0 });
     expect(JSON.parse((meta.mock.calls[0] as unknown as [string, RequestInit])[1].body as string)).toMatchObject({ text: { body: expect.stringMatching(/texto/i) } });
   });
@@ -84,6 +84,22 @@ describe('Worker /whatsapp-webhook', () => {
     const cf = crearCloudflareFalso(ENV);
     const cuerpo = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: '1', changes: [{ field: 'messages', value: { statuses: [{ id: 'x', status: 'delivered' }] } }] }] });
     expect((await post(cf, cuerpo)).status).toBe(200);
+  });
+
+  // Codex (30-11-2026): Meta reintenta la entrega del mismo wamid; antes cada
+  // reintento encolaba otra solicitud (y otra factura pendiente).
+  it('el mismo mensaje entregado dos veces (mismo wamid) se encola una sola vez', async () => {
+    const meta = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', meta);
+    const cf = crearCloudflareFalso(ENV);
+    sembrar(cf.db);
+    const texto = 'EMP-001: /factura CLI-022 250000 Asesoría';
+    expect((await post(cf, mensaje('56911112222', texto, 'text', 'wamid.unico'))).status).toBe(200);
+    expect((await post(cf, mensaje('56911112222', texto, 'text', 'wamid.unico'))).status).toBe(200);
+    expect(cf.db.prepare('SELECT count(*) AS n FROM solicitudes_facturas').get()).toEqual({ n: 1 });
+    expect(meta).toHaveBeenCalledTimes(1);
+    await post(cf, mensaje('56911112222', texto, 'text', 'wamid.otro'));
+    expect(cf.db.prepare('SELECT count(*) AS n FROM solicitudes_facturas').get()).toEqual({ n: 2 });
   });
 
   it('sin WHATSAPP_APP_SECRET configurado, el webhook no acepta POSTs', async () => {

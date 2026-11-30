@@ -315,6 +315,18 @@ describe('Worker /telegram-webhook con usuarios', () => {
     expect(cf.db.prepare('SELECT empresa_id, usuario_id, texto FROM solicitudes_facturas').get()).toEqual({ empresa_id: 'EMP-002', usuario_id: 2, texto: '/factura CLI-022 250000 Asesoría' });
   });
 
+  // Codex (30-11-2026): con el selector delante, /cliente-nuevo no se
+  // reconocía como solicitud y respondía "No entendí ese mensaje".
+  it('el selector de empresa también vale delante de /cliente-nuevo', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')));
+    const cf = crearCloudflareFalso({ TELEGRAM_WEBHOOK_SECRET: 's3', TELEGRAM_BOT_TOKEN: 'bot' });
+    sembrarUsuarios(cf.db);
+    await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo('EMP-002: /cliente-nuevo 78123456-7 pagos@fulano.cl Fulano SpA', '1002') });
+    expect(cf.db.prepare('SELECT empresa_id, usuario_id, texto FROM solicitudes_facturas').get()).toEqual({
+      empresa_id: 'EMP-002', usuario_id: 2, texto: '/cliente-nuevo 78123456-7 pagos@fulano.cl Fulano SpA',
+    });
+  });
+
   it('un chat desconocido se ignora en silencio; un aprobador sin rol SOLICITANTE recibe un aviso y no encola', async () => {
     const telegram = vi.fn(async () => new Response('{}'));
     vi.stubGlobal('fetch', telegram);

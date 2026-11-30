@@ -13,7 +13,7 @@ import { z } from 'zod/v4';
 import { normalizarRut } from '../domain/rut.js';
 import { esquemaSolicitudPuntual } from '../domain/validacion.js';
 import type { ReceptorSolicitado, SolicitudFacturaPuntual } from '../domain/tipos.js';
-import { interpretarSolicitud } from './interprete-natural.js';
+import { RechazoDeliberado, interpretarSolicitud, rechazarMontosQueNoSonNeto } from './interprete-natural.js';
 import { logger } from './logger.js';
 
 /** Lo que Claude devuelve: campos sueltos o null; nunca una decisión. */
@@ -67,8 +67,10 @@ const esc = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * El monto tal como se escribe en Chile: 300000, 300.000, 300 mil, 300k, 250
- * lucas, 1,5 millones, 33,5 UF, mil. Un número "a secas" no vale si en el
- * texto va seguido de un multiplicador: "250" no es lo que dice "250 lucas".
+ * lucas, 1,5 millones, 0,5 millones, 33,5 UF, mil, un millón. Un número "a
+ * secas" no vale si en el texto va seguido de un multiplicador: "250" no es lo
+ * que dice "250 lucas". Y la palabra sola ("mil") vale 1000 solo si NO viene
+ * precedida de una cifra: "300 mil" no contiene "mil pesos" (Codex 30-11-2026).
  */
 export function montoApareceEnTexto(monto: number, texto: string): boolean {
   const t = texto.toLowerCase();
@@ -82,23 +84,49 @@ export function montoApareceEnTexto(monto: number, texto: string): boolean {
   if (formas(monto).some((f) => aSecas(f).test(t))) return true;
   for (const [factor, palabras] of [[1_000, ['mil', 'k', 'lucas', 'luca']], [1_000_000, ['millón', 'millon', 'millones', 'palos', 'palo']]] as const) {
     const base = monto / factor;
-    if (base < 1 || !/^\d{1,3}(\.\d+)?$/.test(String(base))) continue;
-    const bases = base === 1 ? ['1', ''] : formas(base);
-    for (const b of bases) {
+    if (base <= 0 || !/^\d{1,3}(\.\d+)?$/.test(String(base))) continue;
+    // La cifra antes de la palabra, con "," o "." como decimal. Para 1, además
+    // la palabra sola o con artículo ("mil", "un millón"), nunca tras una cifra.
+    const cifras = formas(base).map((b) => `${esc(b).replace('\\.', '[.,]')}\\s*`);
+    if (base === 1) cifras.push('(?:una?\\s+)?');
+    for (const c of cifras) {
       for (const p of palabras) {
-        if (new RegExp(`(^|[^\\d])${esc(b).replace('\\.', '[.,]')}\\s*${p}\\b`).test(t)) return true;
+        if (new RegExp(`(^|[^\\d.,\\s])\\s*${c}${p}\\b`).test(t)) return true;
       }
     }
   }
   return false;
 }
 
-function exigirPresente(nombre: string, valor: string | null, texto: string, forma: (v: string) => string[]): void {
+/** Los RUT que de verdad están escritos en el mensaje, normalizados. */
+function rutsDelTexto(texto: string): Set<string> {
+  const ruts = new Set<string>();
+  for (const token of texto.split(/[^\dkK.-]+/i)) {
+    const conGuion = token.includes('-') ? token : token.replace(/^(\d+)([\dkK])$/i, '$1-$2');
+    const rut = normalizarRut(conGuion);
+    if (rut) ruts.add(rut);
+  }
+  return ruts;
+}
+
+const CARACTERES_CORREO = String.raw`[A-Za-z0-9._%+-]`;
+const CARACTERES_CODIGO = String.raw`[A-Za-z0-9-]`;
+
+/**
+ * Cada identificador extraído tiene que estar escrito ENTERO en el mensaje,
+ * con sus límites: "pagosprivado@x.cl" no es "pagos.privado@x.cl", "CLI-022"
+ * no está en "CLI-0220" y "78123456-7" no está dentro de "178123456-7". Una
+ * comparación laxa de subcadenas aceptaba esos tres (Codex 30-11-2026).
+ */
+function exigirPresente(nombre: string, valor: string | null, texto: string, presente: (v: string) => boolean): void {
   if (valor === null) return;
-  const t = texto.toLowerCase().replace(/[.\s]/g, '');
-  if (!forma(valor).some((f) => t.includes(f.toLowerCase().replace(/[.\s]/g, '')))) {
+  if (!presente(valor)) {
     throw new Error(`Claude extrajo un ${nombre} que no aparece en el mensaje ("${valor}"); por seguridad no se usa.`);
   }
+}
+
+function tokenEntero(valor: string, texto: string, clase: string): boolean {
+  return new RegExp(`(^|[^${clase.slice(1, -1)}])${esc(valor)}(?!${clase})`, 'i').test(texto);
 }
 
 function receptorDesde(e: Extraccion): ReceptorSolicitado {
@@ -121,13 +149,21 @@ export async function interpretarConRespaldo(
   } catch (error) {
     errorReglas = error as Error;
   }
-  if (!extractor) throw errorReglas;
+  // Un rechazo deliberado de las reglas no se reabre: Claude solo entra cuando
+  // las reglas no ENTENDIERON. Y las guardas de texto (negativo, otra moneda,
+  // total con IVA) se vuelven a correr por si las reglas fallaron antes de llegar.
+  if (errorReglas instanceof RechazoDeliberado || !extractor) throw errorReglas;
+  rechazarMontosQueNoSonNeto(texto);
   const e = await extractor.extraer(texto);
   if (!e || !e.es_solicitud_de_factura) throw errorReglas;
 
-  exigirPresente('RUT', e.rut, texto, (v) => [normalizarRut(v) ?? v, v]);
-  exigirPresente('correo', e.email, texto, (v) => [v]);
-  exigirPresente('código de cliente', e.cliente_codigo, texto, (v) => [v]);
+  const ruts = rutsDelTexto(texto);
+  exigirPresente('RUT', e.rut, texto, (v) => {
+    const rut = normalizarRut(v);
+    return rut !== null && ruts.has(rut);
+  });
+  exigirPresente('correo', e.email, texto, (v) => tokenEntero(v, texto, CARACTERES_CORREO));
+  exigirPresente('código de cliente', e.cliente_codigo, texto, (v) => tokenEntero(v, texto, CARACTERES_CODIGO));
   if (e.monto !== null && !montoApareceEnTexto(e.monto, texto)) {
     throw new Error(`Claude extrajo un monto que no aparece en el mensaje (${e.monto}); por seguridad no se usa.`);
   }

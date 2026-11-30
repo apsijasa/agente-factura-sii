@@ -66,6 +66,41 @@ describe('interpretarConRespaldo', () => {
     const { extractor } = extractorFalso({ ...base, rut: '78123456-9', monto: 1000, moneda: 'CLP', glosa: 'asesoría' });
     await expect(interpretarConRespaldo('facturar 1000 a 78123456-9 por asesoría', extractor)).rejects.toThrow(/RUT/);
   });
+
+  // Codex (30-11-2026): un rechazo deliberado de las reglas no se reabre con
+  // Claude, aunque el doble devuelva una extracción "limpia".
+  it('los rechazos deliberados de las reglas (negativo, otra moneda, total con IVA, dos montos) no pasan a Claude', async () => {
+    const { extractor, extraer } = extractorFalso({ ...base, rut: '78123456-7', monto: 1000, moneda: 'CLP', glosa: 'asesoría' });
+    const casos: [string, RegExp][] = [
+      ['factura al rut 78123456-7 por el servicio de asesoría por un monto de -1000 pesos', /negativo/i],
+      ['factura al rut 78123456-7 por el servicio de asesoría por un monto de 1000 USD', /otra moneda/i],
+      ['factura al rut 78123456-7 por el servicio de asesoría por total con IVA 1000 pesos', /NETO/],
+      ['factura al rut 78123456-7 por asesoría por un monto de 1000, perdón, $2000', /más de un monto/i],
+      ['me haces una facturita a 78123456-7? son -1000 pesos por asesoría', /negativo/i],
+    ];
+    for (const [texto, esperado] of casos) {
+      await expect(interpretarConRespaldo(texto, extractor)).rejects.toThrow(esperado);
+    }
+    expect(extraer).not.toHaveBeenCalled();
+  });
+
+  it('los identificadores extraídos tienen que estar enteros: correo con punto, código recortado, RUT dentro de otro', async () => {
+    const correo = extractorFalso({ ...base, cliente_codigo: 'CLI-022', email: 'pagosprivado@empresa.cl', monto: 300000, moneda: 'CLP', glosa: 'asesoría' });
+    await expect(interpretarConRespaldo('me haces una facturita a CLI-022? 300 lucas por asesoría, va a pagos.privado@empresa.cl', correo.extractor))
+      .rejects.toThrow(/correo.*no aparece/i);
+    const codigo = extractorFalso({ ...base, cliente_codigo: 'CLI-022', monto: 300000, moneda: 'CLP', glosa: 'asesoría' });
+    await expect(interpretarConRespaldo('me haces una facturita a CLI-0220? 300 lucas por asesoría', codigo.extractor))
+      .rejects.toThrow(/código de cliente.*no aparece/i);
+    // Un RUT inválido lo rechazan las reglas antes (rechazo deliberado): Claude ni se consulta.
+    const rut = extractorFalso({ ...base, rut: '78123456-7', monto: 300000, moneda: 'CLP', glosa: 'asesoría' });
+    await expect(interpretarConRespaldo('me haces una facturita al rut 178123456-7? 300 lucas por asesoría', rut.extractor))
+      .rejects.toThrow(/RUT inválido/);
+    expect(rut.extraer).not.toHaveBeenCalled();
+    // Y los mismos datos, bien escritos, sí pasan (con puntos en el RUT y mayúsculas en el código).
+    const ok = extractorFalso({ ...base, rut: '78123456-7', email: 'pagos.privado@empresa.cl', monto: 300000, moneda: 'CLP', glosa: 'asesoría' });
+    const r = await interpretarConRespaldo('me haces una facturita a 78.123.456-7? 300 lucas por asesoría, va a Pagos.Privado@empresa.cl', ok.extractor);
+    expect(r.solicitud.receptor).toMatchObject({ rut: '78123456-7', email: 'pagos.privado@empresa.cl' });
+  });
 });
 
 describe('montoApareceEnTexto', () => {
@@ -83,5 +118,21 @@ describe('montoApareceEnTexto', () => {
     expect(montoApareceEnTexto(2024, 'año 2024')).toBe(true);
     expect(montoApareceEnTexto(250, 'son 250 lucas')).toBe(false);
     expect(montoApareceEnTexto(300, '300 mil pesos')).toBe(false);
+  });
+  // Codex (30-11-2026): "mil" a secas no vale si viene tras otra cifra, y la
+  // cifra no puede empezar después de un separador decimal.
+  it('la palabra del multiplicador sola no vale 1 si viene precedida de una cifra', () => {
+    expect(montoApareceEnTexto(1000, '300 mil')).toBe(false);
+    expect(montoApareceEnTexto(1000, '250 lucas')).toBe(false);
+    expect(montoApareceEnTexto(1000000, '250 millones')).toBe(false);
+    expect(montoApareceEnTexto(5000, '1,5 mil')).toBe(false);
+    expect(montoApareceEnTexto(1000, 'son mil por asesoría')).toBe(true);
+    expect(montoApareceEnTexto(1000000, 'un millón de pesos')).toBe(true);
+    expect(montoApareceEnTexto(1000000, 'son 1.000.000')).toBe(true);
+  });
+  it('acepta multiplicadores con base fraccionaria menor que uno', () => {
+    expect(montoApareceEnTexto(500000, 'son 0,5 millones')).toBe(true);
+    expect(montoApareceEnTexto(500000, 'son 0.5 millones')).toBe(true);
+    expect(montoApareceEnTexto(500, '0,5 mil')).toBe(true);
   });
 });

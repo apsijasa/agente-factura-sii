@@ -304,8 +304,13 @@ const COMANDOS = ['/factura', '/cliente-nuevo'] as const;
  * frío); solo decide si vale la pena guardar el mensaje. Lo demás recibe la
  * ayuda, para no llenar la cola con saludos.
  */
+// "EMP-002: /cliente-nuevo …": el selector de empresa va antes del comando, y
+// sin quitarlo /cliente-nuevo no calzaba con nada (Codex 30-11-2026).
+const SELECTOR_INICIAL = /^\s*@?[A-Za-z0-9][A-Za-z0-9_-]*\s*[:\-–]\s*/;
+
 function esSolicitud(texto: string): boolean {
-  return COMANDOS.some((c) => texto.startsWith(c)) || /factur/i.test(texto);
+  const sinSelector = texto.replace(SELECTOR_INICIAL, '');
+  return COMANDOS.some((c) => texto.startsWith(c) || sinSelector.startsWith(c)) || /factur/i.test(texto);
 }
 
 type Remitente = { tipo: 'usuario'; id: number; empresas: string[] } | { tipo: 'operador' } | null;
@@ -470,9 +475,22 @@ async function firmaValida(env: Env, cuerpo: string, cabecera: string | null): P
 }
 
 interface MensajeWhatsApp {
+  id?: string;
   from?: string;
   type?: string;
   text?: { body?: string };
+}
+
+/**
+ * Meta reintenta la entrega del mismo mensaje (mismo `wamid`) si no recibe
+ * 200 a tiempo; sin esto cada reintento encolaba otra solicitud y, como el id
+ * de solicitud forma parte del factura_id puntual, dos facturas pendientes
+ * (Codex 30-11-2026). Un mensaje sin id no se puede deduplicar: se atiende.
+ */
+async function mensajeYaVisto(env: Env, wamid: string | undefined): Promise<boolean> {
+  if (!wamid) return false;
+  const r = await env.DB.prepare('INSERT OR IGNORE INTO mensajes_whatsapp (wamid) VALUES (?)').bind(wamid).run();
+  return r.meta.changes === 0;
 }
 
 function mensajesDe(cuerpo: unknown): MensajeWhatsApp[] {
@@ -504,6 +522,7 @@ async function whatsappWebhook(req: Request, env: Env): Promise<Response> {
   for (const m of mensajesDe(datos)) {
     const numero = m.from?.replace(/\D/g, '') ?? '';
     if (!numero) continue;
+    if (await mensajeYaVisto(env, m.id)) continue;
     const responder: Responder = (t) => responderWhatsApp(env, numero, t);
     if (m.type !== 'text' || !m.text?.body?.trim()) {
       if (await resolverRemitente(env, 'whatsapp', numero)) await responder('Solo entiendo mensajes de texto: escríbeme la factura que necesitas.');

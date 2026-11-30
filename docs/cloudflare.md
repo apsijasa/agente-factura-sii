@@ -124,7 +124,7 @@ el correo.
 Puesta en marcha, una sola vez y en este orden:
 
 1. `cd cloudflare && npx wrangler d1 migrations apply agente-factura-sii --remote`
-   (aplica la 0003; la columna `empresa_id` se rellena desde los payloads).
+   (aplica la 0003, la 0004 y la 0005; la columna `empresa_id` se rellena desde los payloads).
 2. Desplegar el Worker (Actions → "Desplegar Worker").
 3. Con `AGENTE_MAESTROS=excel` todavía vigente, `pnpm agent sync-maestros`
    copia el libro a D1 (upserts: se puede repetir). Cada cliente del libro
@@ -163,8 +163,14 @@ correo, chat de Telegram, teléfono de WhatsApp) y `membresias`
   `WHATSAPP_VERIFY_TOKEN`; POST firmado con `WHATSAPP_APP_SECRET`), mismo
   núcleo que Telegram resolviendo el teléfono (`usuarios.whatsapp_phone`).
   Respuestas por la Cloud API con `WHATSAPP_TOKEN` + `WHATSAPP_PHONE_ID`.
+  Meta reintenta la entrega si no recibe 200 a tiempo: la migración
+  `0005_mensajes_whatsapp.sql` guarda cada `wamid` recibido y el webhook
+  descarta los repetidos, para que un reintento no encole otra solicitud.
 - Las respuestas del agente (rechazos, altas) vuelven al chat o teléfono de
-  quien escribió, no al canal del operador.
+  quien escribió, no al canal del operador. Para eso el workflow "Procesar
+  solicitudes" necesita los mismos secretos `WHATSAPP_TOKEN` y
+  `WHATSAPP_PHONE_ID` en GitHub (y `ANTHROPIC_API_KEY` si se quiere el
+  respaldo con Claude).
 
 Alta de un cliente de CTA, en orden:
 

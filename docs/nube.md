@@ -306,7 +306,7 @@ Configuración (una vez):
 curl "https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://ivhvatrfqkrrmnkdjctn.supabase.co/functions/v1/telegram-webhook&secret_token=<SECRETO>"
 ```
 
-El workflow "Procesar solicitudes de Telegram" corre cada 30 minutos con un
+El workflow "Procesar solicitudes" corre cada 30 minutos con un
 chequeo barato (segundos si no hay solicitudes).
 
 ## Cómo se decide el modo (local vs nube)
