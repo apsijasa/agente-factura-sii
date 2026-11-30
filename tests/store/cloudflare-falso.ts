@@ -1,10 +1,10 @@
 // tests/store/cloudflare-falso.ts
 // Cloudflare FALSO pero fiel: ejecuta el Worker REAL (cloudflare/src/index.ts)
 // contra una D1 emulada con better-sqlite3 (mismo SQLite, mismo esquema de
-// la migración 0001) y un R2 en memoria. El `fetch` que recibe ApiCloudflare
+// las migraciones de cloudflare/migrations/) y un R2 en memoria. El `fetch` que recibe ApiCloudflare
 // llama directo al handler del Worker, así que la suite de contrato prueba de
 // punta a punta cliente → Worker → SQL, incluidos los batches atómicos.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import worker, {
@@ -12,7 +12,14 @@ import worker, {
 } from '../../cloudflare/src/index.js';
 import { ApiCloudflare } from '../../src/store/api-cloudflare.js';
 
-const ESQUEMA = readFileSync(join(import.meta.dirname, '../../cloudflare/migrations/0001_esquema_auditoria.sql'), 'utf8');
+// Todas las migraciones, en orden: la D1 falsa tiene el mismo esquema que la
+// real después de `wrangler d1 migrations apply`.
+const DIR_MIGRACIONES = join(import.meta.dirname, '../../cloudflare/migrations');
+const ESQUEMA = readdirSync(DIR_MIGRACIONES)
+  .filter((n) => n.endsWith('.sql'))
+  .sort()
+  .map((n) => readFileSync(join(DIR_MIGRACIONES, n), 'utf8'))
+  .join('\n');
 
 export function crearD1Falsa(): { d1: D1Database; db: Database.Database } {
   const db = new Database(':memory:');

@@ -208,3 +208,120 @@ describe('ejecutarProcesarSolicitudes y /cliente-nuevo', () => {
     expect(r.rechazadas).toEqual([]);
   });
 });
+
+// Factura puntual con RUT suelto: alta y factura en el mismo mensaje. Se
+// conserva el invariante de /cliente-nuevo —se aprueba contra una razón
+// social, nunca contra un RUT a secas— exigiéndola en el mensaje cuando el
+// RUT no está en el libro.
+describe('ejecutarProcesarSolicitudes con RUT suelto', () => {
+  const lectorPayload = async (deps: Dependencias, clave: string) =>
+    JSON.parse((await deps.store.obtenerFactura(clave))!.payload_json) as {
+      cliente_id: string; razon_social_cliente: string; destinatarios: string[]; neto_clp: number;
+    };
+
+  it('da de alta el RUT nuevo con su razón social y crea la factura en el mismo lote', async () => {
+    const deps = depsSolicitudes();
+    const { repo, procesadas } = repoFalso([
+      { id: 21, chat_id: '1', texto: '/factura 78.123.456-7 pagos@fulano.cl "Constructora Fulano SpA" 250000 Asesoría puntual' },
+    ]);
+    const { canal, mensajes } = canalColector();
+
+    const r = await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    const clave = 'PUNTUAL:E1:CLI-023:2026-07-26:21';
+    expect(r.clientesCreados).toEqual(['CLI-023']);
+    expect(r.procesadas).toEqual([clave]);
+    expect(procesadas).toEqual([{ id: 21, facturaId: clave }]);
+    const fila = (deps.excel.agregarFilaClientes as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    expect(fila).toMatchObject({
+      cliente_id: 'CLI-023', razon_social: 'Constructora Fulano SpA', rut_cliente: '78123456-7',
+      email_facturacion: 'pagos@fulano.cl', giro: '', comuna: '', activo: 'TRUE',
+    });
+    const payload = await lectorPayload(deps, clave);
+    expect(payload.cliente_id).toBe('CLI-023');
+    // La razón social del payload es la tipeada: es lo que verá el aprobador.
+    expect(payload.razon_social_cliente).toBe('Constructora Fulano SpA');
+    expect(payload.destinatarios).toEqual(['pagos@fulano.cl']);
+    expect(payload.neto_clp).toBe(250000);
+    expect(mensajes).toEqual([]);
+  });
+
+  it('un RUT nuevo sin razón social se rechaza explicando cómo mandarla, sin tocar el libro', async () => {
+    const deps = depsSolicitudes();
+    const { repo, rechazadas } = repoFalso([
+      { id: 22, chat_id: '1', texto: '/factura 78123456-7 pagos@fulano.cl 250000 Asesoría' },
+    ]);
+    const { canal, mensajes } = canalColector();
+
+    const r = await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    expect(r.rechazadas).toEqual([22]);
+    expect(r.clientesCreados).toEqual([]);
+    expect(rechazadas[0]?.error).toMatch(/raz[óo]n social/i);
+    expect(mensajes[0]).toContain('"');
+    expect(deps.excel.agregarFilaClientes as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
+    expect(await deps.store.listarFacturaIds()).toEqual([]);
+  });
+
+  it('un RUT nuevo sin correo se rechaza: sin correo no hay a quién mandar el PDF', async () => {
+    const deps = depsSolicitudes();
+    const { repo, rechazadas } = repoFalso([
+      { id: 23, chat_id: '1', texto: '/factura 78123456-7 "Fulano SpA" 250000 Asesoría' },
+    ]);
+    const { canal } = canalColector();
+
+    await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    expect(rechazadas[0]?.error).toMatch(/correo/i);
+    expect(deps.excel.agregarFilaClientes as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
+  });
+
+  // El correo del mensaje manda solo para ESA factura; el maestro no se toca y
+  // la razón social sigue siendo la del libro (es la que el SII conoce).
+  it('un RUT ya registrado usa su cliente y el correo del mensaje solo como destinatario', async () => {
+    const deps = depsSolicitudes();
+    const { repo } = repoFalso([
+      { id: 24, chat_id: '1', texto: '/factura 78.264.318-5 otro@correo.cl "Nombre Distinto" 100000 Servicio' },
+    ]);
+    const { canal } = canalColector();
+
+    const r = await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    const clave = 'PUNTUAL:E1:CLI-022:2026-07-26:24';
+    expect(r.procesadas).toEqual([clave]);
+    expect(r.clientesCreados).toEqual([]);
+    expect(deps.excel.agregarFilaClientes as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
+    const payload = await lectorPayload(deps, clave);
+    expect(payload.cliente_id).toBe('CLI-022');
+    expect(payload.razon_social_cliente).toBe('SOCIEDAD PM SPA');
+    expect(payload.destinatarios).toEqual(['otro@correo.cl']);
+  });
+
+  it('un RUT ya registrado sin correo usa el correo del libro', async () => {
+    const deps = depsSolicitudes();
+    const { repo } = repoFalso([{ id: 25, chat_id: '1', texto: '/factura 78264318-5 100000 Servicio' }]);
+    const { canal } = canalColector();
+
+    const r = await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    const payload = await lectorPayload(deps, r.procesadas[0] as string);
+    expect(payload.destinatarios).toEqual(['pm@cliente.cl']);
+  });
+
+  it('el mismo RUT nuevo dos veces en un lote: una sola alta y dos facturas', async () => {
+    const deps = depsSolicitudes();
+    const { repo } = repoFalso([
+      { id: 26, chat_id: '1', texto: '/factura 78123456-7 pagos@fulano.cl "Fulano SpA" 1000 Primera' },
+      { id: 27, chat_id: '1', texto: '/factura 78123456-7 2000 Segunda' },
+    ]);
+    const { canal } = canalColector();
+
+    const r = await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    expect(r.clientesCreados).toEqual(['CLI-023']);
+    expect(r.procesadas).toEqual(['PUNTUAL:E1:CLI-023:2026-07-26:26', 'PUNTUAL:E1:CLI-023:2026-07-26:27']);
+    expect(deps.excel.agregarFilaClientes as ReturnType<typeof vi.fn>).toHaveBeenCalledTimes(1);
+    const segunda = await lectorPayload(deps, 'PUNTUAL:E1:CLI-023:2026-07-26:27');
+    expect(segunda.destinatarios).toEqual(['pagos@fulano.cl']);
+  });
+});

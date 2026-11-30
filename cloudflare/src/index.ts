@@ -234,6 +234,11 @@ const AYUDA =
   '/factura CLI-022 250000 Asesoría contable julio\n' +
   '/factura "SOCIEDAD PM" 250000 Asesoría contable\n' +
   '/factura CLI-025 33,5UF Consultoría especial\n\n' +
+  '/factura <rut> <correo> "<razón social>" <monto> <descripción>\n' +
+  'Factura a un RUT que no está en el libro, sin alta previa. Ejemplo:\n' +
+  '/factura 78123456-7 pagos@fulano.cl "Constructora Fulano SpA" 250000 Asesoría puntual\n' +
+  'Si el RUT ya está en el libro basta /factura <rut> <monto> <descripción>; ' +
+  'el correo, si lo mandas, se usa solo para esa factura.\n\n' +
   '/cliente-nuevo <rut> <correo> <razón social>\n' +
   'Ejemplo:\n' +
   '/cliente-nuevo 78123456-7 pagos@fulano.cl Constructora Fulano SpA\n' +
@@ -277,7 +282,7 @@ async function telegramWebhook(req: Request, env: Env): Promise<Response> {
   const comando = COMANDOS.find((c) => texto.startsWith(c));
   if (comando) {
     try {
-      await env.DB.prepare('INSERT INTO solicitudes_facturas (chat_id, texto) VALUES (?, ?)').bind(chatId, texto).run();
+      await env.DB.prepare("INSERT INTO solicitudes_facturas (chat_id, texto, canal) VALUES (?, ?, 'telegram')").bind(chatId, texto).run();
       await responderTelegram(
         env,
         chatId,

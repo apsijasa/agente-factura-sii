@@ -166,10 +166,47 @@ el enlace de aprobación → apruebas → se emite en el próximo ciclo. **Nada 
 emite sin tu aprobación**, igual que siempre. Si la solicitud tiene un error
 (cliente inexistente, monto malo), el bot te responde explicando qué corregir.
 
+### Factura a un RUT suelto, sin alta previa
+
+Desde el 30-11-2026 el receptor puede venir en el propio mensaje:
+
+```
+/factura <rut> <correo> "<razón social>" <monto> <descripción>
+```
+
+Ejemplo: `/factura 78123456-7 pagos@fulano.cl "Constructora Fulano SpA" 250000 Asesoría puntual`
+
+- Si el RUT **no está** en `tblClientes`, el agente lo da de alta (igual que
+  `/cliente-nuevo`: giro, dirección, comuna y ciudad vacíos, los precarga el
+  SII) y crea la factura en el mismo ciclo. **Correo y razón social son
+  obligatorios** en ese caso; sin ellos la solicitud se rechaza explicando qué
+  falta.
+- Si el RUT **ya está**, se usa ese cliente: la razón social del libro manda
+  sobre la tipeada (es la que el SII conoce) y el correo del mensaje, si viene,
+  es el destinatario **solo de esa factura** —el libro no se toca—. Basta
+  `/factura 78123456-7 250000 Asesoría`.
+- Correo y razón social pueden ir en cualquier orden después del RUT; el
+  primer token que no sea ninguno de los dos es el monto.
+
+Esto no rompe la razón por la que `/cliente-nuevo` nació separado (ver abajo):
+el aprobador sigue leyendo una **razón social**, nunca un RUT a secas, porque
+para un RUT nuevo se exige en el mensaje y va al payload tal cual. Las otras
+defensas siguen: dígito verificador validado antes de tocar nada, y un RUT ya
+registrado nunca se duplica.
+
+Requiere la migración `0002_solicitudes_canal.sql` en D1 (columnas `canal` y
+`empresa_id` en `solicitudes_facturas`), que se aplica a mano desde
+`cloudflare/`:
+
+```bash
+npx wrangler d1 migrations apply agente-factura-sii --remote
+```
+
 ### Clientes nuevos (/cliente-nuevo)
 
-Si el cliente **no existe** en `tblClientes`, `/factura` lo rechaza. Para darlo
-de alta, también desde el bot:
+Si el cliente **no existe** en `tblClientes`, `/factura <cliente>` lo rechaza
+(con `/factura <rut> …` basta mandar correo y razón social en el mensaje, ver
+arriba). Para darlo de alta por separado, también desde el bot:
 
 ```
 /cliente-nuevo <rut> <correo> <razón social>

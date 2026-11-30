@@ -13,7 +13,7 @@ describe('parsearSolicitudFactura', () => {
   it('parsea el caso simple: cliente, monto CLP entero y glosa', () => {
     const s = parsearSolicitudFactura('/factura CLI-022 250000 Asesoría contable julio');
     expect(s).toEqual({
-      clienteTexto: 'CLI-022',
+      receptor: { tipo: 'existente', clienteTexto: 'CLI-022' },
       moneda: 'CLP',
       monto: 250000,
       glosa: 'Asesoría contable julio',
@@ -33,7 +33,7 @@ describe('parsearSolicitudFactura', () => {
 
   it('acepta el cliente entre comillas (nombres con espacios)', () => {
     const s = parsearSolicitudFactura('/factura "SOCIEDAD PM" 250000 Asesoría del mes');
-    expect(s.clienteTexto).toBe('SOCIEDAD PM');
+    expect(s.receptor).toEqual({ tipo: 'existente', clienteTexto: 'SOCIEDAD PM' });
     expect(s.glosa).toBe('Asesoría del mes');
   });
 
@@ -52,6 +52,50 @@ describe('parsearSolicitudFactura', () => {
 
   it('rechaza un mensaje que no es /factura', () => {
     expect(() => parsearSolicitudFactura('hola')).toThrow(/\/factura/);
+  });
+});
+
+// Factura puntual sin alta previa: el receptor viene como RUT suelto, con el
+// correo y la razón social en el mismo mensaje. Es la forma que piden los
+// clientes ("emite una factura al RUT X, al correo Y, por el servicio Z").
+describe('parsearSolicitudFactura con RUT suelto', () => {
+  it('parsea rut, correo, razón social entre comillas, monto y glosa', () => {
+    const s = parsearSolicitudFactura(
+      '/factura 78.123.456-7 pagos@fulano.cl "Constructora Fulano SpA" 250000 Asesoría contable octubre',
+    );
+    expect(s).toEqual({
+      receptor: { tipo: 'rut', rut: '78123456-7', email: 'pagos@fulano.cl', razonSocial: 'Constructora Fulano SpA' },
+      moneda: 'CLP',
+      monto: 250000,
+      glosa: 'Asesoría contable octubre',
+    });
+  });
+
+  it('acepta solo el RUT (el correo y la razón social salen del libro si ya existe)', () => {
+    const s = parsearSolicitudFactura('/factura 78123456-7 250000 Asesoría');
+    expect(s.receptor).toEqual({ tipo: 'rut', rut: '78123456-7', email: null, razonSocial: null });
+    expect(s.monto).toBe(250000);
+  });
+
+  it('no le importa el orden entre correo y razón social', () => {
+    const s = parsearSolicitudFactura('/factura 78123456-7 "Fulano SpA" pagos@fulano.cl 33,5UF Consultoría');
+    expect(s.receptor).toEqual({ tipo: 'rut', rut: '78123456-7', email: 'pagos@fulano.cl', razonSocial: 'Fulano SpA' });
+    expect(s.moneda).toBe('UF');
+    expect(s.monto).toBe(33.5);
+  });
+
+  // Un RUT con DV malo no existe; uno que sí exista le facturaría a un desconocido.
+  it('rechaza un RUT con dígito verificador equivocado antes de mirar nada más', () => {
+    expect(() => parsearSolicitudFactura('/factura 78123456-9 x@y.cl 1000 Algo')).toThrow(/RUT inv[áa]lido/i);
+  });
+
+  it('rechaza un correo malformado en vez de confundirlo con el monto', () => {
+    expect(() => parsearSolicitudFactura('/factura 78123456-7 pagos@fulano 1000 Algo')).toThrow(/correo/i);
+  });
+
+  it('un cliente_id o un nombre siguen siendo receptor existente, nunca RUT', () => {
+    expect(parsearSolicitudFactura('/factura CLI-022 1000 Algo').receptor.tipo).toBe('existente');
+    expect(parsearSolicitudFactura('/factura "78 SPA" 1000 Algo').receptor).toEqual({ tipo: 'existente', clienteTexto: '78 SPA' });
   });
 });
 

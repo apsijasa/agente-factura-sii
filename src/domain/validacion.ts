@@ -14,6 +14,10 @@ export function parsearBooleano(valor: string): boolean {
 
 const RE_CORREO = /^[^\s@;]+@[^\s@;]+\.[^\s@;]+$/;
 
+export function esCorreoValido(valor: string): boolean {
+  return RE_CORREO.test(valor.trim());
+}
+
 export function parsearDestinatarios(campo: string): string[] {
   const correos = campo
     .split(';')
@@ -120,3 +124,31 @@ export const esquemaCobro = z
 export type EmpresaValidada = z.output<typeof esquemaEmpresa>;
 export type ClienteValidado = z.output<typeof esquemaCliente>;
 export type CobroValidado = z.output<typeof esquemaCobro>;
+
+/**
+ * Borde común de las solicitudes de factura puntual, venga de donde venga
+ * (Telegram hoy; WhatsApp y el panel web después). Las mismas reglas que
+ * `esquemaCobro` donde aplican: CLP entero, monto positivo.
+ */
+export const esquemaSolicitudPuntual = z
+  .object({
+    receptor: z.discriminatedUnion('tipo', [
+      z.object({ tipo: z.literal('existente'), clienteTexto: idNoVacio }),
+      z.object({
+        tipo: z.literal('rut'),
+        rut: rutValidado,
+        email: correo.nullable(),
+        razonSocial: z.string().trim().min(3, 'La razón social debe tener al menos 3 caracteres').nullable(),
+      }),
+    ]),
+    moneda: z.enum(['CLP', 'UF']),
+    monto: z.number().finite('El monto debe ser finito').positive('El monto debe ser positivo'),
+    glosa: z.string().trim().min(3, 'La descripción debe tener al menos 3 caracteres'),
+  })
+  .superRefine((s, ctx) => {
+    if (s.moneda === 'CLP' && !Number.isInteger(s.monto)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'El monto CLP debe ser entero (sin decimales)' });
+    }
+  });
+
+export type SolicitudPuntualValidada = z.output<typeof esquemaSolicitudPuntual>;

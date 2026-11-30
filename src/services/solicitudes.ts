@@ -3,16 +3,10 @@
 // resolución del cliente contra el maestro del Excel. El webhook guarda el
 // texto crudo; aquí vive TODA la interpretación (testeada), y los errores son
 // mensajes pensados para leerse en el propio chat.
+import { z } from 'zod';
 import { esRutValido, normalizarRut } from '../domain/rut.js';
-import { parsearDestinatarios } from '../domain/validacion.js';
-import type { Cliente, Moneda } from '../domain/tipos.js';
-
-export interface SolicitudParseada {
-  clienteTexto: string;
-  moneda: Moneda;
-  monto: number;
-  glosa: string;
-}
+import { esCorreoValido, esquemaSolicitudPuntual, parsearDestinatarios } from '../domain/validacion.js';
+import type { Cliente, Moneda, ReceptorSolicitado, SolicitudFacturaPuntual } from '../domain/tipos.js';
 
 export interface SolicitudClienteParseada {
   rut: string;
@@ -22,36 +16,72 @@ export interface SolicitudClienteParseada {
 
 const FORMATO =
   'Formato: /factura <cliente> <monto> <descripción>\n' +
-  'Ejemplos: /factura CLI-022 250000 Asesoría contable · /factura "SOCIEDAD PM" 33,5UF Consultoría';
+  'o bien:  /factura <rut> <correo> "<razón social>" <monto> <descripción>\n' +
+  'Ejemplos: /factura CLI-022 250000 Asesoría contable · /factura "SOCIEDAD PM" 33,5UF Consultoría · ' +
+  '/factura 78123456-7 pagos@fulano.cl "Constructora Fulano SpA" 250000 Asesoría puntual';
 
-export function parsearSolicitudFactura(texto: string): SolicitudParseada {
-  const limpio = texto.trim();
-  if (!limpio.startsWith('/factura')) {
-    throw new Error(`La solicitud debe comenzar con /factura.\n${FORMATO}`);
+interface Corte {
+  valor: string;
+  resto: string;
+}
+
+/** Un valor entre comillas (rectas o tipográficas) al inicio del texto, o null. */
+function tomarEntreComillas(texto: string): Corte | null {
+  const m = /^"([^"]+)"\s*(.*)$/s.exec(texto) ?? /^“([^”]+)”\s*(.*)$/s.exec(texto);
+  return m ? { valor: (m[1] as string).trim(), resto: (m[2] as string).trim() } : null;
+}
+
+function tomarToken(texto: string): Corte {
+  const [valor = '', ...demas] = texto.trim().split(/\s+/);
+  return { valor, resto: demas.join(' ') };
+}
+
+/**
+ * Tras el RUT pueden venir, en cualquier orden, un correo y una razón social
+ * entre comillas. Lo primero que no sea ninguna de las dos cosas es el monto.
+ */
+function parsearDatosDelRut(rut: string, texto: string): { receptor: ReceptorSolicitado; resto: string } {
+  let email: string | null = null;
+  let razonSocial: string | null = null;
+  let resto = texto;
+  for (;;) {
+    const comillas = tomarEntreComillas(resto);
+    if (comillas && razonSocial === null) {
+      razonSocial = comillas.valor;
+      resto = comillas.resto;
+      continue;
+    }
+    const token = tomarToken(resto);
+    if (token.valor.includes('@') && email === null) {
+      if (!esCorreoValido(token.valor)) throw new Error(`Correo inválido: "${token.valor}".\n${FORMATO}`);
+      email = token.valor;
+      resto = token.resto;
+      continue;
+    }
+    return { receptor: { tipo: 'rut', rut, email, razonSocial }, resto };
   }
-  const resto = limpio.slice('/factura'.length).trim();
+}
 
-  // Cliente: entre comillas (nombres con espacios) o un solo token.
-  let clienteTexto: string;
-  let despuesCliente: string;
-  const conComillas = /^"([^"]+)"\s+(.*)$/s.exec(resto) ?? /^“([^”]+)”\s+(.*)$/s.exec(resto);
-  if (conComillas) {
-    clienteTexto = (conComillas[1] as string).trim();
-    despuesCliente = (conComillas[2] as string).trim();
-  } else {
-    const partes = resto.split(/\s+/);
-    clienteTexto = partes[0] ?? '';
-    despuesCliente = partes.slice(1).join(' ');
+/**
+ * El receptor es un RUT solo si el primer token normaliza como RUT; un
+ * cliente_id (`CLI-022`) o un nombre entre comillas nunca lo hacen. Un RUT con
+ * dígito verificador malo se rechaza aquí: no existe, y uno que sí exista le
+ * facturaría a un desconocido.
+ */
+function parsearReceptor(texto: string): { receptor: ReceptorSolicitado; resto: string } {
+  const comillas = tomarEntreComillas(texto);
+  if (comillas) return { receptor: { tipo: 'existente', clienteTexto: comillas.valor }, resto: comillas.resto };
+  const token = tomarToken(texto);
+  if (!token.valor) throw new Error(`Falta el cliente.\n${FORMATO}`);
+  const rut = normalizarRut(token.valor);
+  if (!rut) return { receptor: { tipo: 'existente', clienteTexto: token.valor }, resto: token.resto };
+  if (!esRutValido(rut)) {
+    throw new Error(`RUT inválido (dígito verificador no calza): "${token.valor}".\n${FORMATO}`);
   }
-  if (!clienteTexto) throw new Error(`Falta el cliente.\n${FORMATO}`);
+  return parsearDatosDelRut(rut, token.resto);
+}
 
-  const [montoCrudo, ...glosaPartes] = despuesCliente.split(/\s+/);
-  const glosa = glosaPartes.join(' ').trim();
-  if (!montoCrudo) throw new Error(`Falta el monto.\n${FORMATO}`);
-  if (glosa.length < 3) {
-    throw new Error(`Falta la descripción del servicio (será la glosa de la factura).\n${FORMATO}`);
-  }
-
+function parsearMonto(montoCrudo: string): { moneda: Moneda; monto: number } {
   const esUf = /uf$/i.test(montoCrudo);
   const numeroCrudo = montoCrudo.replace(/uf$/i, '').replace(/^\$/, '');
   let monto: number;
@@ -75,7 +105,34 @@ export function parsearSolicitudFactura(texto: string): SolicitudParseada {
   if (!Number.isFinite(monto) || monto <= 0) {
     throw new Error(`Monto inválido: "${montoCrudo}". Debe ser un número positivo (neto, sin IVA).\n${FORMATO}`);
   }
-  return { clienteTexto, moneda, monto, glosa };
+  return { moneda, monto };
+}
+
+export function parsearSolicitudFactura(texto: string): SolicitudFacturaPuntual {
+  const limpio = texto.trim();
+  if (!limpio.startsWith('/factura')) {
+    throw new Error(`La solicitud debe comenzar con /factura.\n${FORMATO}`);
+  }
+  const { receptor, resto } = parsearReceptor(limpio.slice('/factura'.length).trim());
+
+  const [montoCrudo, ...glosaPartes] = resto.split(/\s+/);
+  const glosa = glosaPartes.join(' ').trim();
+  if (!montoCrudo) throw new Error(`Falta el monto.\n${FORMATO}`);
+  if (glosa.length < 3) {
+    throw new Error(`Falta la descripción del servicio (será la glosa de la factura).\n${FORMATO}`);
+  }
+  const { moneda, monto } = parsearMonto(montoCrudo);
+
+  // El esquema es el borde común de todos los canales; aquí ya validamos con
+  // mensajes de chat, así que solo debería fallar si los dos se desalinean.
+  try {
+    return esquemaSolicitudPuntual.parse({ receptor, moneda, monto, glosa });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      throw new Error(`${error.issues.map((i) => i.message).join('; ')}.\n${FORMATO}`);
+    }
+    throw error;
+  }
 }
 
 export function resolverCliente(clientes: Cliente[], clienteTexto: string): Cliente {
@@ -94,7 +151,6 @@ export function resolverCliente(clientes: Cliente[], clienteTexto: string): Clie
       'de un cliente ACTIVO de tblClientes.',
   );
 }
-
 const FORMATO_CLIENTE =
   'Formato: /cliente-nuevo <rut> <correo> <razón social>\n' +
   'Ejemplo: /cliente-nuevo 78123456-7 pagos@fulano.cl Constructora Fulano SpA';

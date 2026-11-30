@@ -91,3 +91,26 @@ export interface InvoicePayload {
   destinatarios: string[];
   copia: string[];
 }
+
+/** Por dónde entró una solicitud de factura puntual. */
+export type CanalSolicitud = 'telegram' | 'whatsapp' | 'web';
+
+/**
+ * A quién se le factura en una solicitud puntual. `existente` apunta a un
+ * cliente del maestro (por id o fragmento único de razón social); `rut` trae
+ * al receptor en el propio mensaje. Correo y razón social son opcionales en el
+ * mensaje: si el RUT ya está en el maestro se usan los de ahí (el correo del
+ * mensaje solo como destinatario de esa factura), y si no, los dos son
+ * obligatorios para darlo de alta.
+ */
+export type ReceptorSolicitado =
+  | { tipo: 'existente'; clienteTexto: string }
+  | { tipo: 'rut'; rut: string; email: string | null; razonSocial: string | null };
+
+/** Solicitud de factura puntual, independiente del canal que la trajo. */
+export interface SolicitudFacturaPuntual {
+  receptor: ReceptorSolicitado;
+  moneda: Moneda;
+  monto: number;
+  glosa: string;
+}

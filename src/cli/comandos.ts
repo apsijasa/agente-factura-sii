@@ -17,10 +17,11 @@ import {
   parsearSolicitudFactura,
   resolverCliente,
   siguienteClienteId,
+  type SolicitudClienteParseada,
 } from '../services/solicitudes.js';
 import type { RepoSolicitudes } from '../store/solicitudes-supabase.js';
 import { periodoDe } from '../domain/fechas.js';
-import type { CobroRecurrente } from '../domain/tipos.js';
+import type { CobroRecurrente, ReceptorSolicitado } from '../domain/tipos.js';
 import type { GrupoFacturable } from '../domain/agrupacion.js';
 import type { AlmacenPdf } from '../services/almacen-pdf.js';
 import { filaExcelDesdePayload } from '../store/facturas-repository.js';
@@ -342,9 +343,8 @@ export interface ResultadoSolicitudes {
 async function altaClientePuntual(
   deps: Dependencias,
   clientes: ClienteValidado[],
-  texto: string,
+  { rut, email, razonSocial }: SolicitudClienteParseada,
 ): Promise<ClienteValidado> {
-  const { rut, email, razonSocial } = parsearSolicitudCliente(texto);
   const yaExiste = clientes.find((c) => c.rut_cliente === rut);
   if (yaExiste) {
     throw new Error(
@@ -372,6 +372,56 @@ async function altaClientePuntual(
 }
 
 /**
+ * Devuelve el cliente al que se le facturará una solicitud puntual, dándolo
+ * de alta si viene por RUT y no está en el libro.
+ *
+ * - El correo del mensaje manda solo para ESA factura: se devuelve un cliente
+ *   en memoria con ese correo y el libro no se toca.
+ * - Para un RUT ya registrado, la razón social del libro manda sobre la
+ *   tipeada: es la que el SII conoce.
+ * - Para un RUT nuevo, correo y razón social son obligatorios: sin razón
+ *   social el aprobador solo vería un RUT (y un dedazo en un RUT que exista
+ *   le factura a un desconocido), y sin correo no hay a quién mandar el PDF.
+ */
+async function resolverOCrearReceptor(
+  deps: Dependencias,
+  clientes: ClienteValidado[],
+  receptor: ReceptorSolicitado,
+): Promise<{ cliente: ClienteValidado; creado: boolean }> {
+  if (receptor.tipo === 'existente') {
+    return { cliente: resolverCliente(clientes, receptor.clienteTexto), creado: false };
+  }
+  const registrado = clientes.find((c) => c.rut_cliente === receptor.rut);
+  if (registrado) {
+    if (!registrado.activo) {
+      throw new Error(`El cliente ${registrado.cliente_id} (${registrado.razon_social}) está inactivo en tblClientes.`);
+    }
+    const cliente = receptor.email ? { ...registrado, email_facturacion: receptor.email } : registrado;
+    return { cliente, creado: false };
+  }
+  if (!receptor.razonSocial) {
+    throw new Error(
+      `El RUT ${receptor.rut} no está en tblClientes. Para darlo de alta en el mismo mensaje agrega su razón social ` +
+        `entre comillas:
+/factura ${receptor.rut} <correo> "<razón social>" <monto> <descripción>`,
+    );
+  }
+  if (!receptor.email) {
+    throw new Error(
+      `El RUT ${receptor.rut} no está en tblClientes y falta el correo donde enviar el PDF:
+` +
+        `/factura ${receptor.rut} <correo> "${receptor.razonSocial}" <monto> <descripción>`,
+    );
+  }
+  const nuevo = await altaClientePuntual(deps, clientes, {
+    rut: receptor.rut,
+    email: receptor.email,
+    razonSocial: receptor.razonSocial,
+  });
+  return { cliente: nuevo, creado: true };
+}
+
+/**
  * Facturas puntuales por Telegram: convierte cada solicitud NUEVA en una
  * factura PUNTUAL:<empresa>:<cliente>:<fecha>:<solicitud> en
  * PENDIENTE_APROBACION — la clave incluye fecha e id para no chocar jamás con
@@ -393,7 +443,7 @@ export async function ejecutarProcesarSolicitudes(
   for (const solicitud of pendientes) {
     try {
       if (solicitud.texto.trim().startsWith('/cliente-nuevo')) {
-        const nuevo = await altaClientePuntual(deps, clientes, solicitud.texto);
+        const nuevo = await altaClientePuntual(deps, clientes, parsearSolicitudCliente(solicitud.texto));
         // Se agrega en memoria para que una /factura de este mismo lote lo vea:
         // las dos pueden llegar seguidas y el libro se leyó una sola vez arriba.
         clientes.push(nuevo);
@@ -408,7 +458,13 @@ export async function ejecutarProcesarSolicitudes(
         continue;
       }
       const parseada = parsearSolicitudFactura(solicitud.texto);
-      const cliente = resolverCliente(clientes, parseada.clienteTexto);
+      const { cliente, creado } = await resolverOCrearReceptor(deps, clientes, parseada.receptor);
+      if (creado) {
+        // En memoria para que una /factura del mismo lote (al mismo RUT) lo vea.
+        clientes.push(cliente);
+        resultado.clientesCreados.push(cliente.cliente_id);
+        logger.info({ clienteId: cliente.cliente_id, solicitud: solicitud.id }, 'cliente puntual dado de alta desde /factura');
+      }
       const empresa = empresas.find((e) => e.activo);
       if (!empresa) throw new Error('No hay empresa activa en tblEmpresas');
       const clasificacion = deps.clasificaciones[empresa.empresa_id];
