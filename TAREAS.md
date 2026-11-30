@@ -59,6 +59,19 @@ incierta y hay que decidir entre adoptar el folio o volver a preparar. El
 30-11 hubo que decidir con esa duda encima. **Hasta que se aclare, la única
 respuesta válida es el RCV del período, nunca la documentación.**
 
+**Un caso verificado (30-11-2026).** El fallo de `CLI-023:2026-11` consumió el
+folio 88 y **no dejó documento**: el RCV de noviembre se consultó dos veces
+—una a los pocos minutos y otra ya cerrado el mes— y el 88 no existe, con el
+87 y el 89 al 96 sí presentes. Se recuperó borrando la fila y volviendo a
+preparar, y salió con el folio 89.
+
+Eso apoya la versión de este archivo, pero **no cierra la contradicción**: lo
+de agosto pudo ser otro modo de falla, el que describe `vigilante-folio.ts`
+—documento emitido y ventana de confirmación cerrada antes de capturar el
+folio—, que es justamente el que ese vigilante vino a resolver. Dos síntomas
+distintos con el mismo aspecto desde afuera. Para zanjarlo hay que volver al
+RCV de agosto, que es lo único que no se ha vuelto a mirar.
+
 **Hecho (27-10-2026):** `deps.sii.cerrar()` en un `finally` dentro del bucle.
 Cierra el navegador después de cada factura, con éxito o con fallo, así que la
 siguiente relanza y vuelve a autenticarse: las condiciones de "de a una", que
