@@ -205,8 +205,11 @@ describe('interpretarSolicitudNatural: segunda tanda de ambigüedades', () => {
     expect(interpretarSolicitudNatural(`${P} por 1 mil horas por 300000`).monto).toBe(300000);
   });
 
-  it('una tarifa ("$30000 la hora") no es el monto', () => {
-    expect(() => interpretarSolicitudNatural(`${P} por 10 horas a $30000 la hora`)).toThrow(/tarifa/i);
+  it('una tarifa ("$30000 la hora", "por cada hora", "/hora", "c/u") no es el monto', () => {
+    for (const sufijo of ['la hora', 'por cada hora', 'por hora', '/hora', 'c/u', 'cada una', 'x hora']) {
+      expect(() => interpretarSolicitudNatural(`${P} por 10 horas a $30000 ${sufijo}`), sufijo).toThrow(/tarifa/i);
+    }
+    expect(() => interpretarSolicitudNatural(`${P} por 10 horas a $30000/hora`)).toThrow(/tarifa/i);
   });
 
   it('dos montos distintos (una corrección) es ambigüedad; el mismo valor repetido no', () => {

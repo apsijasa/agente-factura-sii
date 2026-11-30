@@ -42,7 +42,8 @@ const RE_IVA = /\biva\b/i;
 const RE_IVA_PERMITIDO = /\b(?:sin|m[áa]s|\+)\s*iva\b/i;
 const RE_BRUTO_INTRODUCE = /\b(?:total|bruto)\b\s*(?:de|:|es)?\s*\$?\s*\d/i;
 /** Lo que sigue a un monto cuando es una tarifa y no el total. */
-const RE_TARIFA = /^\s*(?:la|por|cada|c\/|\/)\s*(?:hora|hr|h|d[ií]a|mes|unidad|persona|sesi[oó]n|visita|clase)\b/i;
+const RE_TARIFA =
+  /^\s*(?:(?:por|a|x)\s+)?(?:la\s+|el\s+|cada\s+|c\/|\/)?(?:hora|hr|h|d[ií]a|mes|unidad|persona|sesi[oó]n|visita|clase|c\/u|cada\s+un[ao])\b/i;
 
 // Piezas de los patrones. El número exige leerse completo (nada de quedarse
 // con "300" de "300 000") y no puede ser una cantidad ("10 horas", "1 mes").
