@@ -55,6 +55,7 @@ Todos se ejecutan desde la carpeta del proyecto. Documentación:
 - [docs/operacion.md](docs/operacion.md) — ciclo mensual, referencia del Excel y solución de problemas
 - **[docs/nube.md](docs/nube.md)** — modo nube: GitHub Actions + aprobación desde el teléfono, sin tu computador
 - **[docs/cloudflare.md](docs/cloudflare.md)** — datos de la nube en Cloudflare (D1 + R2 + Worker): puesta en marcha y corte desde Supabase
+- **[docs/multiempresa.md](docs/multiempresa.md)** — varias empresas emisoras: alta paso a paso, quién pide y quién aprueba, secretos necesarios
 
 ## Seguridad
 
@@ -91,5 +92,5 @@ Todos se ejecutan desde la carpeta del proyecto. Documentación:
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
-Suite de 169 pruebas (dominio tributario, adaptadores, integración simulada);
+Suite de 496 pruebas (dominio tributario, adaptadores, Worker real contra una D1 emulada, integración simulada);
 las pruebas automáticas jamás tocan el SII real ni envían correos.

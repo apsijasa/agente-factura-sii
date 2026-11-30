@@ -292,6 +292,17 @@ peor que no tener CI. Tiene su propio grupo por rama.
 
 ---
 
+## ✅ 11. `/api/query` aceptaba SQL arbitrario — ARREGLADA (30-11-2026)
+
+Con `CF_API_TOKEN` en la mano se podía ejecutar cualquier sentencia en D1,
+`DELETE FROM approvals` incluido. Ahora el agente pide consultas **por
+nombre** (`POST /api/consulta`) y el SQL vive en `cloudflare/src/consultas.ts`;
+un nombre desconocido o un cuerpo con `sql` responden 400 y `/api/query` ya no
+existe. `tests/cloudflare/consultas.test.ts` exige que los nombres del agente y
+del Worker calcen y que cada SQL compile contra las migraciones.
+
+---
+
 ## Lo que la revisión encontró bien resuelto
 
 Vale dejarlo escrito para no "arreglar" lo que ya está bien:

@@ -8,23 +8,15 @@ export class SolicitudesCloudflare implements RepoSolicitudes {
   constructor(private readonly api: ApiCloudflare) {}
 
   async pendientes(): Promise<SolicitudFactura[]> {
-    const { results } = await this.api.query<SolicitudFactura>(
-      "SELECT id, chat_id, texto, empresa_id, canal FROM solicitudes_facturas WHERE estado = 'NUEVA' ORDER BY id",
-    );
+    const { results } = await this.api.consulta<SolicitudFactura>('solicitudes_nuevas');
     return results;
   }
 
   async marcarProcesada(id: number, facturaId: string): Promise<void> {
-    await this.api.query(
-      "UPDATE solicitudes_facturas SET estado = 'PROCESADA', factura_id = ?, procesado_en = ? WHERE id = ?",
-      [facturaId, new Date().toISOString(), id],
-    );
+    await this.api.consulta('solicitud_procesada', [facturaId, new Date().toISOString(), id]);
   }
 
   async marcarRechazada(id: number, mensaje: string): Promise<void> {
-    await this.api.query(
-      "UPDATE solicitudes_facturas SET estado = 'RECHAZADA', error = ?, procesado_en = ? WHERE id = ?",
-      [mensaje, new Date().toISOString(), id],
-    );
+    await this.api.consulta('solicitud_rechazada', [mensaje, new Date().toISOString(), id]);
   }
 }

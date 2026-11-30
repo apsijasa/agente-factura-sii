@@ -6,7 +6,7 @@
 //   GET/POST /whatsapp-webhook — WhatsApp Cloud API de Meta (verificación + mensajes firmados)
 //   /api/v1/*                 — API del panel de Control Contable (Bearer EDIG_API_TOKEN + X-Usuario-Rut), ver api-v1.ts
 //   /api/*                    — API privada del agente (Bearer AGENT_API_TOKEN):
-//       POST /api/query                 consulta parametrizada contra D1
+//       POST /api/consulta              consulta del catálogo (consultas.ts), por nombre y parametrizada
 //       POST /api/crear-factura         ex RPC crear_factura (atómica)
 //       POST /api/registrar-transicion  ex RPC registrar_transicion (compare-and-swap atómico)
 //       GET  /api/gate/aprobadas-pendientes | /api/gate/solicitudes-nuevas  (chequeos baratos de los workflows)
@@ -15,6 +15,7 @@
 // @cloudflare/workers-types y poder probar este archivo con vitest.
 
 import { apiV1 } from './api-v1.js';
+import { CONSULTAS, esNombreConsulta } from './consultas.js';
 
 export interface D1Result<T = Record<string, unknown>> {
   results: T[];
@@ -660,9 +661,13 @@ async function api(req: Request, env: Env, ruta: string): Promise<Response> {
     return json({ error: 'no autorizado' }, 401);
   }
   try {
-    if (ruta === '/api/query' && req.method === 'POST') {
-      const { sql, params } = await leerJson<{ sql: string; params?: unknown[] }>(req);
-      const r = await env.DB.prepare(sql).bind(...(params ?? [])).all();
+    // Solo consultas del catálogo, por nombre: el token del agente ya no
+    // equivale a SQL libre sobre D1 (etapa 5 del plan multi-emisor).
+    if (ruta === '/api/consulta' && req.method === 'POST') {
+      const { consulta, params } = await leerJson<{ consulta?: unknown; params?: unknown }>(req);
+      if (!esNombreConsulta(consulta)) throw new ErrorEntrada('consulta desconocida');
+      if (params !== undefined && !Array.isArray(params)) throw new ErrorEntrada('params debe ser una lista');
+      const r = await env.DB.prepare(CONSULTAS[consulta]).bind(...((params as unknown[] | undefined) ?? [])).all();
       return json({ results: r.results, changes: r.meta.changes });
     }
     if (ruta === '/api/crear-factura' && req.method === 'POST') {
@@ -719,9 +724,9 @@ export default {
     const ruta = new URL(req.url).pathname.replace(/\/+$/, '') || '/';
     if (ruta === '/aprobar') return aprobar(req, env);
     if (ruta === '/telegram-webhook') return telegramWebhook(req, env);
-  if (ruta === '/whatsapp-webhook') return whatsappWebhook(req, env);
+    if (ruta === '/whatsapp-webhook') return whatsappWebhook(req, env);
     if (ruta.startsWith('/api/v1/')) return apiV1(req, env, ruta);
-  if (ruta.startsWith('/api/')) return api(req, env, ruta);
+    if (ruta.startsWith('/api/')) return api(req, env, ruta);
     return new Response('agente-factura-sii', { status: 404 });
   },
 };

@@ -10,7 +10,8 @@ tributario irreversible**: una vez emitido existe ante el SII y no se borra,
 solo se anula con nota de crédito.
 
 No es un proyecto donde "probar a ver qué pasa". A noviembre de 2026 lleva
-emitidos los folios 35 a 97 contra el portal real.
+emitidos los folios 35 a 98 contra el portal real (el 98, el 30-11-2026,
+pedido con una frase en lenguaje natural por Telegram).
 
 ## Reglas que no se negocian
 
@@ -44,7 +45,7 @@ emitidos los folios 35 a 97 contra el portal real.
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
-Los cuatro en verde. Son 331 pruebas y corren en ~2 segundos; no hay excusa
+Los cuatro en verde. Son 496 pruebas y corren en ~6 segundos; no hay excusa
 para saltarlas. **Las pruebas automáticas jamás tocan el SII real ni envían
 correos.** Desde el 28-10-2026 CI (`.github/workflows/ci.yml`) corre esos
 mismos cuatro en cada push a `main` y en cada pull request, sin secretos y
@@ -74,8 +75,8 @@ dejó de leer el campo `pnpm` de `package.json`; si vuelve a aparecer
 | `src/adapters/graph/` | Cliente Graph, reintentos, cache cifrado de tokens MSAL. |
 | `src/store/` | Auditoría. Tres implementaciones de `IAuditStore`: SQLite local, Supabase (respaldo) y Cloudflare D1 (actual). |
 | `src/cli/` | Comandos y armado del entorno (local vs nube). |
-| `cloudflare/` | Worker (`/aprobar`, `/telegram-webhook`), esquema D1 y `wrangler.toml`. |
-| `docs/` | `cloudflare.md` es el modo vigente; `nube.md` describe el Supabase anterior. |
+| `cloudflare/` | Worker (`/aprobar`, `/telegram-webhook`, `/whatsapp-webhook`, `/api/*` para el agente, `/api/v1/*` para Control Contable), esquema D1 (`migrations/`), catálogo de consultas (`src/consultas.ts`) y `wrangler.toml`. |
+| `docs/` | `cloudflare.md` es el modo vigente; `multiempresa.md` el alta y operación con varias empresas; `nube.md` el flujo de Actions y los canales. |
 
 ### Dónde está el estado
 
@@ -109,6 +110,14 @@ de verdad equivocada sin un error es peor que no operar.
 - **`prepare` solo crea facturas si la fecha pedida calza exacto con la
   programada.** Un lote atrasado no se recupera solo; hay que pasarle
   `--date AAAA-MM-DD`.
+- **El agente no manda SQL al Worker.** `ApiCloudflare.consulta(nombre, params)`
+  solo acepta nombres de `src/store/consultas-nombradas.ts`; el SQL está en
+  `cloudflare/src/consultas.ts` y una prueba exige que las dos listas calcen.
+  Si necesitas otra consulta, va al catálogo, no a un endpoint nuevo con SQL.
+- **Varias empresas emisoras.** Desde el 30-11-2026 el agente emite por
+  cualquier empresa cliente de CTA (usuario autorizado del SII); la empresa
+  sale siempre de la solicitud o del cobro, nunca de "la primera activa". Alta
+  y operación en `docs/multiempresa.md`.
 - **Emitir varias facturas en una sola corrida falla una de cada dos** (ver
   `TAREAS.md` #4). De a una funciona. El rodeo de cerrar el navegador entre
   facturas se probó el 30-11-2026 con un lote real y **falló igual**: no lo des

@@ -24,10 +24,7 @@ async function main(): Promise<void> {
   const sb = createClient(requerida('SUPABASE_URL'), requerida('SUPABASE_SERVICE_ROLE_KEY'));
   const api = new ApiCloudflare(requerida('CF_API_URL'), requerida('CF_API_TOKEN'));
 
-  const { results } = await api.query<{ pdf_path: string }>(
-    'SELECT pdf_path FROM invoice_runs WHERE pdf_path LIKE ? ORDER BY pdf_path',
-    [`${PREFIJO_SUPABASE}%`],
-  );
+  const { results } = await api.consulta<{ pdf_path: string }>('pdfs_con_prefijo', [`${PREFIJO_SUPABASE}%`]);
   const claves = results.map((r) => r.pdf_path.slice(PREFIJO_SUPABASE.length));
   console.log(`PDFs referenciados en la auditoría: ${claves.length}`);
 

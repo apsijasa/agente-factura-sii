@@ -31,9 +31,7 @@ export class MaestrosD1 implements IMaestros {
   constructor(private readonly api: ApiCloudflare) {}
 
   async listarEmpresas(): Promise<Empresa[]> {
-    const { results } = await this.api.query(
-      'SELECT empresa_id, rut, razon_social, email_remitente, email_copia, tipo_venta, tipo_compra, ciudad_emisor, activo FROM empresas ORDER BY empresa_id',
-    );
+    const { results } = await this.api.consulta('empresas');
     return results.map((r) => {
       const extra = filaEmpresaD1.parse(r);
       const base = esquemaEmpresa.parse({ ...comoFila(r), rut_emisor: extra.rut, activo: extra.activo ? 'TRUE' : 'FALSE' });
@@ -42,10 +40,7 @@ export class MaestrosD1 implements IMaestros {
   }
 
   async listarClientes(empresaId: string): Promise<Cliente[]> {
-    const { results } = await this.api.query(
-      'SELECT cliente_id, rut, razon_social, nombre_carpeta, email_facturacion, giro, direccion, comuna, ciudad, activo FROM clientes WHERE empresa_id = ? ORDER BY cliente_id',
-      [empresaId],
-    );
+    const { results } = await this.api.consulta('clientes_de_empresa', [empresaId]);
     return results.map((r) => {
       const fila = comoFila(r);
       return esquemaCliente.parse({ ...fila, rut_cliente: fila['rut'], activo: activoD1.parse(r['activo']) ? 'TRUE' : 'FALSE' });
@@ -53,56 +48,29 @@ export class MaestrosD1 implements IMaestros {
   }
 
   async listarCobros(): Promise<CobroRecurrente[]> {
-    const { results } = await this.api.query(
-      'SELECT cobro_id, empresa_id, cliente_id, descripcion_servicio, moneda, monto_neto, cantidad, frecuencia, dia_emision, forma_pago, dias_vencimiento, fecha_inicio, fecha_fin, activo FROM cobros_recurrentes ORDER BY empresa_id, cobro_id',
-    );
+    const { results } = await this.api.consulta('cobros');
     return results.map((r) => esquemaCobro.parse({ ...comoFila(r), activo: activoD1.parse(r['activo']) ? 'TRUE' : 'FALSE' }));
   }
 
   /** Alta estricta: un cliente_id o un RUT repetido en la misma empresa falla. */
   async agregarCliente(empresaId: string, c: Cliente): Promise<void> {
-    await this.api.query(
-      `INSERT INTO clientes (empresa_id, cliente_id, rut, razon_social, nombre_carpeta, email_facturacion, giro, direccion, comuna, ciudad, activo)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [empresaId, c.cliente_id, rutNormalizado(c.rut_cliente), c.razon_social, c.nombre_carpeta, c.email_facturacion, c.giro, c.direccion, c.comuna, c.ciudad, c.activo ? 1 : 0],
-    );
+    await this.api.consulta('insertar_cliente', [empresaId, c.cliente_id, rutNormalizado(c.rut_cliente), c.razon_social, c.nombre_carpeta, c.email_facturacion, c.giro, c.direccion, c.comuna, c.ciudad, c.activo ? 1 : 0]);
   }
 
   /** Alta o actualización de una empresa (sync desde el libro, `empresa-nueva`). */
   async guardarEmpresa(e: Empresa): Promise<void> {
-    await this.api.query(
-      `INSERT INTO empresas (empresa_id, rut, razon_social, email_remitente, email_copia, tipo_venta, tipo_compra, ciudad_emisor, activo)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(empresa_id) DO UPDATE SET rut = excluded.rut, razon_social = excluded.razon_social,
-         email_remitente = excluded.email_remitente, email_copia = excluded.email_copia, tipo_venta = excluded.tipo_venta,
-         tipo_compra = excluded.tipo_compra, ciudad_emisor = excluded.ciudad_emisor, activo = excluded.activo`,
-      [e.empresa_id, rutNormalizado(e.rut_emisor), e.razon_social, e.email_remitente, e.email_copia, e.tipo_venta, e.tipo_compra, e.ciudad_emisor, e.activo ? 1 : 0],
-    );
+    await this.api.consulta('guardar_empresa', [e.empresa_id, rutNormalizado(e.rut_emisor), e.razon_social, e.email_remitente, e.email_copia, e.tipo_venta, e.tipo_compra, e.ciudad_emisor, e.activo ? 1 : 0]);
   }
 
   async guardarCliente(empresaId: string, c: Cliente): Promise<void> {
-    await this.api.query(
-      `INSERT INTO clientes (empresa_id, cliente_id, rut, razon_social, nombre_carpeta, email_facturacion, giro, direccion, comuna, ciudad, activo)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(empresa_id, cliente_id) DO UPDATE SET rut = excluded.rut, razon_social = excluded.razon_social,
-         nombre_carpeta = excluded.nombre_carpeta, email_facturacion = excluded.email_facturacion, giro = excluded.giro,
-         direccion = excluded.direccion, comuna = excluded.comuna, ciudad = excluded.ciudad, activo = excluded.activo`,
-      [empresaId, c.cliente_id, rutNormalizado(c.rut_cliente), c.razon_social, c.nombre_carpeta, c.email_facturacion, c.giro, c.direccion, c.comuna, c.ciudad, c.activo ? 1 : 0],
-    );
+    await this.api.consulta('guardar_cliente', [empresaId, c.cliente_id, rutNormalizado(c.rut_cliente), c.razon_social, c.nombre_carpeta, c.email_facturacion, c.giro, c.direccion, c.comuna, c.ciudad, c.activo ? 1 : 0]);
   }
 
   async guardarCobro(c: CobroRecurrente): Promise<void> {
-    await this.api.query(
-      `INSERT INTO cobros_recurrentes (cobro_id, empresa_id, cliente_id, descripcion_servicio, moneda, monto_neto, cantidad, frecuencia,
-         dia_emision, forma_pago, dias_vencimiento, fecha_inicio, fecha_fin, activo)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(empresa_id, cobro_id) DO UPDATE SET cliente_id = excluded.cliente_id, descripcion_servicio = excluded.descripcion_servicio,
-         moneda = excluded.moneda, monto_neto = excluded.monto_neto, cantidad = excluded.cantidad, frecuencia = excluded.frecuencia,
-         dia_emision = excluded.dia_emision, forma_pago = excluded.forma_pago, dias_vencimiento = excluded.dias_vencimiento,
-         fecha_inicio = excluded.fecha_inicio, fecha_fin = excluded.fecha_fin, activo = excluded.activo`,
-      [c.cobro_id, c.empresa_id, c.cliente_id, c.descripcion_servicio, c.moneda, c.monto_neto, c.cantidad, c.frecuencia,
-        c.dia_emision, c.forma_pago, c.dias_vencimiento, c.fecha_inicio, c.fecha_fin, c.activo ? 1 : 0],
-    );
+    await this.api.consulta('guardar_cobro', [
+      c.cobro_id, c.empresa_id, c.cliente_id, c.descripcion_servicio, c.moneda, c.monto_neto, c.cantidad, c.frecuencia,
+      c.dia_emision, c.forma_pago, c.dias_vencimiento, c.fecha_inicio, c.fecha_fin, c.activo ? 1 : 0,
+    ]);
   }
 
   // Sin espejo: invoice_runs ya tiene todo y el panel lo lee de ahí.

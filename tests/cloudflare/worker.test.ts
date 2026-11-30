@@ -224,12 +224,26 @@ describe('Worker /telegram-webhook', () => {
 describe('Worker /api', () => {
   it('rechaza llamadas sin el token del agente', async () => {
     const { llamarWorker } = crearCloudflareFalso();
-    const res = await llamarWorker('https://agente.test/api/query', {
+    const res = await llamarWorker('https://agente.test/api/consulta', {
       method: 'POST',
       headers: { Authorization: 'Bearer otro' },
-      body: JSON.stringify({ sql: 'SELECT 1' }),
+      body: JSON.stringify({ consulta: 'empresas' }),
     });
     expect(res.status).toBe(401);
+  });
+
+  // Etapa 5: el token del agente ya no ejecuta SQL libre; solo nombres del catálogo.
+  it('solo acepta consultas del catálogo, por nombre; SQL suelto o un nombre desconocido responden 400', async () => {
+    const cf = crearCloudflareFalso();
+    const headers = { Authorization: `Bearer ${cf.env.AGENT_API_TOKEN}`, 'Content-Type': 'application/json' };
+    const pedir = (cuerpo: unknown) => cf.llamarWorker('https://agente.test/api/consulta', { method: 'POST', headers, body: JSON.stringify(cuerpo) });
+    expect((await pedir({ consulta: 'empresas' })).status).toBe(200);
+    expect((await pedir({ consulta: 'DROP TABLE approvals' })).status).toBe(400);
+    expect((await pedir({ consulta: 'constructor' })).status).toBe(400);
+    expect((await pedir({ sql: 'SELECT 1' })).status).toBe(400);
+    expect((await pedir({ consulta: 'empresas', params: 'x' })).status).toBe(400);
+    const viejo = await cf.llamarWorker('https://agente.test/api/query', { method: 'POST', headers, body: JSON.stringify({ sql: 'SELECT 1' }) });
+    expect(viejo.status).toBe(404);
   });
 
   it('el compare-and-swap no deja evento ni cambia estado si el estado leído ya no es el actual', async () => {

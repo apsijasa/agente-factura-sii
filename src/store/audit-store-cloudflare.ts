@@ -27,24 +27,17 @@ export class AuditStoreCloudflare implements IAuditStore {
   }
 
   async listarFacturaIds(): Promise<string[]> {
-    const { results } = await this.api.query<{ factura_id: string }>('SELECT factura_id FROM invoice_runs ORDER BY factura_id');
+    const { results } = await this.api.consulta<{ factura_id: string }>('factura_ids');
     return results.map((f) => f.factura_id);
   }
 
   async obtenerFactura(facturaId: string): Promise<FilaFactura | undefined> {
-    const { results } = await this.api.query<FilaFactura>(
-      'SELECT factura_id, estado, payload_json, payload_hash, folio_sii, pdf_path FROM invoice_runs WHERE factura_id = ?',
-      [facturaId],
-    );
+    const { results } = await this.api.consulta<FilaFactura>('factura_por_id', [facturaId]);
     return results[0];
   }
 
   async obtenerLineas(facturaId: string): Promise<LineaFactura[]> {
-    const { results } = await this.api.query<LineaFactura>(
-      `SELECT cobro_id, descripcion, moneda, monto_neto_original, cantidad, precio_unitario_clp, total_linea_clp
-       FROM invoice_lines WHERE factura_id = ? ORDER BY cobro_id`,
-      [facturaId],
-    );
+    const { results } = await this.api.consulta<LineaFactura>('lineas_de_factura', [facturaId]);
     return results;
   }
 
@@ -65,31 +58,21 @@ export class AuditStoreCloudflare implements IAuditStore {
   }
 
   async obtenerEventos(facturaId: string): Promise<EventoEstado[]> {
-    const { results } = await this.api.query<EventoEstado>(
-      'SELECT factura_id, desde, hacia, detalle, creado_en FROM state_events WHERE factura_id = ? ORDER BY id',
-      [facturaId],
-    );
+    const { results } = await this.api.consulta<EventoEstado>('eventos_de_factura', [facturaId]);
     return results;
   }
 
   async registrarAprobacion(facturaId: string, actor: string, payloadHash: string, aprobadoEn: string): Promise<void> {
-    await this.api.query(
-      `INSERT INTO approvals (factura_id, actor, payload_hash, aprobado_en) VALUES (?, ?, ?, ?)
-       ON CONFLICT(factura_id) DO UPDATE SET actor = excluded.actor, payload_hash = excluded.payload_hash, aprobado_en = excluded.aprobado_en`,
-      [facturaId, actor, payloadHash, aprobadoEn],
-    );
+    await this.api.consulta('registrar_aprobacion', [facturaId, actor, payloadHash, aprobadoEn]);
   }
 
   async obtenerAprobacion(facturaId: string): Promise<Aprobacion | undefined> {
-    const { results } = await this.api.query<Aprobacion>(
-      'SELECT actor, payload_hash, aprobado_en FROM approvals WHERE factura_id = ?',
-      [facturaId],
-    );
+    const { results } = await this.api.consulta<Aprobacion>('aprobacion_de_factura', [facturaId]);
     return results[0];
   }
 
   async registrarIntentoCorreo(facturaId: string, exito: boolean, detalle: string): Promise<void> {
-    await this.api.query('INSERT INTO email_attempts (factura_id, exito, detalle) VALUES (?, ?, ?)', [
+    await this.api.consulta('registrar_intento_correo', [
       facturaId,
       exito ? 1 : 0,
       detalle,
@@ -97,17 +80,12 @@ export class AuditStoreCloudflare implements IAuditStore {
   }
 
   async obtenerIntentosCorreo(facturaId: string): Promise<{ exito: number; detalle: string }[]> {
-    const { results } = await this.api.query<{ exito: number; detalle: string }>(
-      'SELECT exito, detalle FROM email_attempts WHERE factura_id = ? ORDER BY id',
-      [facturaId],
-    );
+    const { results } = await this.api.consulta<{ exito: number; detalle: string }>('intentos_correo_de_factura', [facturaId]);
     return results;
   }
 
   async marcarEmisionesInterrumpidas(): Promise<string[]> {
-    const { results } = await this.api.query<{ factura_id: string }>(
-      "SELECT factura_id FROM invoice_runs WHERE estado = 'EMITIENDO' ORDER BY factura_id",
-    );
+    const { results } = await this.api.consulta<{ factura_id: string }>('facturas_en_emision');
     const ids: string[] = [];
     for (const { factura_id } of results) {
       await this.registrarTransicion(
@@ -121,11 +99,11 @@ export class AuditStoreCloudflare implements IAuditStore {
   }
 
   async guardarFolio(facturaId: string, folio: string): Promise<void> {
-    await this.api.query('UPDATE invoice_runs SET folio_sii = ? WHERE factura_id = ?', [folio, facturaId]);
+    await this.api.consulta('guardar_folio', [folio, facturaId]);
   }
 
   async guardarRutaPdf(facturaId: string, ruta: string): Promise<void> {
-    await this.api.query('UPDATE invoice_runs SET pdf_path = ? WHERE factura_id = ?', [ruta, facturaId]);
+    await this.api.consulta('guardar_ruta_pdf', [ruta, facturaId]);
   }
 
   async cerrar(): Promise<void> {

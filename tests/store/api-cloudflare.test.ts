@@ -16,7 +16,7 @@ describe('ApiCloudflare: timeout y reintento', () => {
       .mockResolvedValueOnce(new Response('{"error":"D1 no disponible"}', { status: 503 }))
       .mockResolvedValueOnce(ok());
     const api = new ApiCloudflare('https://agente.test', 't', fetchImpl, rapida);
-    await expect(api.query('UPDATE invoice_runs SET folio_sii = ? WHERE factura_id = ?', ['70', 'X'])).resolves.toEqual({
+    await expect(api.consulta('guardar_folio', ['70', 'X'])).resolves.toEqual({
       results: [],
       changes: 1,
     });

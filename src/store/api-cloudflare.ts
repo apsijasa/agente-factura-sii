@@ -3,6 +3,7 @@
 // reemplaza al cliente de Supabase en modo nube. Toda llamada lleva el
 // Bearer AGENT_API_TOKEN; el Worker es el único que toca D1 y R2.
 import { conReintentos, HTTP_TIMEOUT_MS, HttpError } from '../adapters/graph/reintentos.js';
+import type { NombreConsulta } from './consultas-nombradas.js';
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -82,9 +83,13 @@ export class ApiCloudflare {
     return (await res.json()) as T;
   }
 
-  /** Consulta parametrizada contra D1 (placeholders `?`). */
-  async query<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<{ results: T[]; changes: number }> {
-    return this.postJson('/api/query', { sql, params });
+  /**
+   * Consulta del catálogo del Worker, por nombre y parametrizada. El SQL no
+   * viaja: el agente no puede ejecutar nada que no esté en
+   * cloudflare/src/consultas.ts.
+   */
+  async consulta<T = Record<string, unknown>>(nombre: NombreConsulta, params: unknown[] = []): Promise<{ results: T[]; changes: number }> {
+    return this.postJson('/api/consulta', { consulta: nombre, params });
   }
 
   async crearFactura(payload: string, hash: string): Promise<void> {

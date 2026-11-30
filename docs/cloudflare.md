@@ -15,7 +15,13 @@ teléfono). Lo único que cambia es dónde viven los datos:
 
 El agente nunca toca D1/R2 directamente: habla con la API privada del Worker
 (`/api/*`, protegida con `Authorization: Bearer AGENT_API_TOKEN`). Solo el
-Worker tiene acceso a la base y al bucket.
+Worker tiene acceso a la base y al bucket. Desde el 30-11-2026 esa API **no
+acepta SQL**: el agente pide consultas **por nombre** (`POST /api/consulta
+{ consulta, params }`) y el SQL vive en `cloudflare/src/consultas.ts`; un
+nombre que no esté en el catálogo responde 400. Antes existía `/api/query`
+con SQL libre, con lo que el token del agente equivalía a acceso total a D1.
+Agregar una consulta es agregarla al catálogo y a
+`src/store/consultas-nombradas.ts` (una prueba exige que calcen).
 
 **Datos ya migrados:** las 6 tablas se copiaron a D1 el 15-10-2026 (25
 facturas, 29 líneas, 163 eventos, 23 aprobaciones, 24 intentos de correo) y se
@@ -62,7 +68,16 @@ npx wrangler secret put APPROVAL_SECRET          # el MISMO valor que ya está e
 npx wrangler secret put TELEGRAM_BOT_TOKEN       # el mismo del bot
 npx wrangler secret put TELEGRAM_CHAT_ID         # el mismo chat id
 npx wrangler secret put TELEGRAM_WEBHOOK_SECRET  # el mismo (o uno nuevo con openssl rand -hex 16)
+openssl rand -hex 32      # → EDIG_API_TOKEN (token de Control Contable para /api/v1; en Fly va como FACTURACION_API_TOKEN)
+npx wrangler secret put EDIG_API_TOKEN
+npx wrangler secret put WHATSAPP_VERIFY_TOKEN     # lo que se pega en Meta al registrar el webhook
+npx wrangler secret put WHATSAPP_APP_SECRET       # "App secret" de la app de Meta (firma cada POST)
+npx wrangler secret put WHATSAPP_TOKEN            # token permanente del usuario de sistema de Meta
+npx wrangler secret put WHATSAPP_PHONE_ID         # id del número de WhatsApp Business
 ```
+
+Los cuatro `WHATSAPP_*` solo hacen falta si se usa WhatsApp; sin ellos el
+webhook responde 401 y Telegram sigue igual.
 
 ### 4. GitHub Secrets
 
@@ -75,6 +90,8 @@ Repo → Settings → Secrets and variables → Actions:
 | `APPROVAL_URL` | **Cambiar** a `<CF_API_URL>/aprobar` |
 | `CLOUDFLARE_API_TOKEN` | Token de API de Cloudflare (dash → My Profile → API Tokens → plantilla *Edit Cloudflare Workers*, acotado a esta cuenta). Solo lo usa el workflow "Desplegar Worker" |
 | `CLOUDFLARE_ACCOUNT_ID` | Opcional: solo si el token ve más de una cuenta (wrangler no puede elegir sola en modo no interactivo) |
+| `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_TO` | Solo con WhatsApp: los mismos de Meta, para que `notify` y `procesar-solicitudes` respondan por ese canal (`WHATSAPP_TO` es el número del operador para el canal global) |
+| `ANTHROPIC_API_KEY` | Opcional: respaldo con Claude para las frases que las reglas no entienden ([nube.md](nube.md)) |
 
 Los secretos `SUPABASE_*` se mantienen solo hasta terminar el paso 5.
 
@@ -183,6 +200,10 @@ pnpm agent usuarios
 
 El chat de Telegram de un usuario se obtiene pidiéndole que le escriba al bot
 y leyendo `message.chat.id` en el log del Worker, o con `@userinfobot`.
+
+La lista completa de pasos para dar de alta una empresa (autorización en el
+SII, `preview-sii`, aprobadores, prueba real con el RCV de esa empresa) está
+en [multiempresa.md](multiempresa.md).
 
 ## Importante: hacer el corte antes del próximo ciclo
 
