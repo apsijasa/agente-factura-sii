@@ -9,8 +9,8 @@ emisor CTA CONSULTORES (RUT 77.859.563-K). Cada emisión es un **documento
 tributario irreversible**: una vez emitido existe ante el SII y no se borra,
 solo se anula con nota de crédito.
 
-No es un proyecto donde "probar a ver qué pasa". A octubre de 2026 lleva
-emitidos los folios 35 a 69 contra el portal real.
+No es un proyecto donde "probar a ver qué pasa". A noviembre de 2026 lleva
+emitidos los folios 35 a 96 contra el portal real.
 
 ## Reglas que no se negocian
 
@@ -110,14 +110,40 @@ de verdad equivocada sin un error es peor que no operar.
   programada.** Un lote atrasado no se recupera solo; hay que pasarle
   `--date AAAA-MM-DD`.
 - **Emitir varias facturas en una sola corrida falla una de cada dos** (ver
-  `TAREAS.md`). De a una funciona. No lo des por resuelto.
+  `TAREAS.md` #4). De a una funciona. El rodeo de cerrar el navegador entre
+  facturas se probó el 30-11-2026 con un lote real y **falló igual**: no lo des
+  por resuelto. La sospecha vigente es que el SII rechaza sesiones consecutivas
+  demasiado seguidas.
 
 ## Qué hacer si algo sale mal en una emisión
 
 1. **No re-emitir.** Nunca, bajo ninguna circunstancia, sin verificar antes.
 2. Descargar el RCV de ese mes desde el SII y buscar el RUT del receptor.
+   **El RCV manda, no la documentación de este repo**: `TAREAS.md` #4 y
+   `vigilante-folio.ts` se contradicen sobre si un intento fallido deja
+   documento. Y dale unos minutos: el RCV puede no reflejar todavía algo
+   registrado hace un momento.
 3. Si el documento **existe**: el folio hay que adoptarlo y el PDF se envía a
    mano. La factura ya está emitida.
 4. Si **no existe**: se borra su fila de la auditoría y se vuelve a preparar.
+   Son **cuatro** borrados, no uno, y no hay comando que los haga — van a mano
+   contra D1 y el Excel:
+
+   | Qué | Por qué |
+   |---|---|
+   | `approvals` | **El más importante.** El payload se reconstruye idéntico desde el Excel, así que el hash nuevo es igual al viejo: si la aprobación sobrevive, vuelve a calzar sola y la factura entra a `facturas_aprobadas_pendientes` **sin que nadie la apruebe**. Emisión sin aprobación humana, justo lo que la regla 1 impide |
+   | `invoice_lines` | Su PK es `(factura_id, cobro_id)`; si queda, el re-insert choca y revienta el `prepare` |
+   | `invoice_runs` | Lo único que mira `crearFactura` para decidir si ya existe |
+   | La fila de `tblFacturas` en el Excel | `prepare` siempre **agrega**, nunca actualiza. Si la vieja queda, hay dos filas con el mismo `factura_id`, y `actualizarFilaFacturas` usa `find()`: todo lo que venga después —el folio incluido— se escribe en la fila muerta |
+
+   `state_events` **no** se borra: es el rastro de lo que pasó y no estorba,
+   porque `registrarTransicion` compara contra `invoice_runs`, no contra él.
+
+   Comprobado el 30-11-2026 recuperando `CLI-023:2026-11`: el hash salió
+   idéntico (`cd880a55…`) y sin borrar la aprobación la factura habría quedado
+   lista para emitirse sola.
 5. La evidencia de cada sesión (capturas + HTML) queda como artefacto del
    workflow por 30 días, y en `.data/evidence/` cuando corre local.
+6. **Una factura por corrida.** Los lotes fallan de forma alternada y el rodeo
+   del 27-10 no lo arregló (ver `TAREAS.md` #4). Aprobar de a una, emitir, y
+   recién entonces la siguiente.

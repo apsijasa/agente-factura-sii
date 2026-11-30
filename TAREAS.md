@@ -20,7 +20,7 @@ topas con una trabajando en otra cosa, **detente y avisa** en vez de resolverla:
 
 | | Por qué |
 |---|---|
-| **4** | El rodeo ya está puesto, pero sin causa raíz y **sin validar**: solo un lote real lo comprueba. No lo des por cerrado ni lo toques en frío |
+| **4** | El rodeo se validó el 30-11-2026 y **falló**: sigue sin causa raíz y ahora hay una hipótesis nueva sin comprobar. No lo des por cerrado ni lo toques en frío |
 | **6** | Borra secretos y pausa un proyecto. Irreversible, y depende de que la 5 esté verificada en producción |
 
 El resto sí se puede tomar de corrido, siempre con los cuatro chequeos en verde
@@ -28,7 +28,7 @@ antes de cada commit.
 
 ---
 
-## 🟠 4. Emitir varias facturas en una corrida — rodeo puesto, sin validar
+## 🟠 4. Emitir varias facturas en una corrida — rodeo validado y FALLIDO
 
 **Archivo:** `src/cli/comandos.ts` (`ejecutarEmitAprobadas`)
 
@@ -39,15 +39,25 @@ El bucle reutilizaba **el mismo navegador** para todas las facturas. Historial:
 | 25-08 | lote de 11 | 5 fallaron |
 | 25-08 | lote de 4 | 2 fallaron |
 | 25-08 y 30-09 | de a una | 15 de 15 bien |
+| 30-11 | lote de 2, **con el rodeo puesto** | 1 falló |
+| 30-11 | de a una, con minutos de por medio | 8 de 8 bien |
 
 El patrón es estrictamente alternado. **La causa raíz sigue sin diagnosticar.**
-Descartado: no es el parser del folio (`5e61212`) ni la acumulación de ventanas
-(`f3dd281`). Las páginas de firma son idénticas; la divergencia ocurre después
-de pulsar Firmar.
+Descartado: no es el parser del folio (`5e61212`), ni la acumulación de ventanas
+(`f3dd281`), ni —desde el 30-11— la reutilización del navegador. Las páginas de
+firma son idénticas; la divergencia ocurre después de pulsar Firmar.
 
-Cuando falla **no deja documento emitido** — verificado contra el RCV oficial
-de agosto (los folios 46, 48, 50, 52, 54 y 56 no existen). Falla cerrada; el
-costo es operativo.
+⚠️ **Contradicción sin resolver sobre qué deja un fallo.** Este archivo decía
+que un intento fallido **no deja documento emitido**, citando el RCV de agosto
+(folios 46, 48, 50, 52, 54 y 56 inexistentes). Pero el comentario de
+`src/adapters/sii/vigilante-folio.ts` afirma lo contrario sobre **los mismos
+folios**: que 42, 46, 48, 50 y 52 "quedaron sin folio pese a haberse emitido de
+verdad". Uno de los dos está mal y nadie sabe cuál.
+
+No es trivia: es exactamente el dato que hace falta cuando aparece una emisión
+incierta y hay que decidir entre adoptar el folio o volver a preparar. El
+30-11 hubo que decidir con esa duda encima. **Hasta que se aclare, la única
+respuesta válida es el RCV del período, nunca la documentación.**
 
 **Hecho (27-10-2026):** `deps.sii.cerrar()` en un `finally` dentro del bucle.
 Cierra el navegador después de cada factura, con éxito o con fallo, así que la
@@ -58,11 +68,36 @@ nunca fallaron. Cuesta ~20 s de login por factura.
 alerta del portal y la última URL viajan en el error) sigue puesto para cuando
 el fallo reaparezca.
 
-**Falta validarlo, y solo se puede con un lote real.** Las pruebas cubren el
-mecanismo (que se cierra después de cada factura y también cuando falla), no
-que el lote salga bien: eso no se puede comprobar en frío. La ocasión es el
-ciclo del 25 de noviembre, aprobando varias facturas seguidas en vez de de a
-una. **No lo pruebes por primera vez ese mismo día sin estar mirando.**
+**Validado el 30-11-2026 con un lote real de 2, y falló.** El rodeo se ejecutó
+tal como fue diseñado —en el log está el segundo login completo, navegador
+nuevo, sesión nueva— y la segunda factura murió igual. El patrón alternado se
+mantuvo intacto. Cerrar el navegador **no es** la solución.
+
+### Hipótesis nueva: el SII limita sesiones consecutivas
+
+El fallo del 30-11 trajo evidencia que agosto no tenía. Entre una factura y la
+siguiente, a 6 segundos de la primera emisión:
+
+```
+WARN  el portal del SII cortó la conexión (intento 1 de 3); se reintenta en 5 s
+ERROR RESPUESTA_INCIERTA: no se encontró folio en la confirmación
+      | El portal avisó: Por el momento no es posible responder su
+        requerimiento. Favor inténtelo más tarde.
+```
+
+Conexión cortada **por el portal**, más su mensaje genérico de indisponibilidad.
+Eso apunta a que el SII rechaza sesiones consecutivas demasiado seguidas desde
+la misma IP, y explicaría por qué el patrón es tan prolijamente alternado: la
+primera pasa, la inmediatamente siguiente la rechazan, la de después ya no está
+pegada a ninguna.
+
+Si es correcto, el arreglo es **una pausa entre facturas**, no reiniciar el
+navegador. Ese mismo día, de a una y con minutos de por medio, salieron 8 de 8
+con el correlativo 89→96 sin un solo salto.
+
+**Está sin comprobar.** Antes de poner una espera fija hay que medir cuánta
+hace falta, y eso solo se sabe con lotes reales. Mientras tanto la regla
+operativa es **una factura por corrida**.
 
 ---
 
