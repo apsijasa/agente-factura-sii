@@ -206,7 +206,7 @@ describe('interpretarSolicitudNatural: segunda tanda de ambigüedades', () => {
   });
 
   it('una tarifa ("$30000 la hora", "por cada hora", "/hora", "c/u") no es el monto', () => {
-    for (const sufijo of ['la hora', 'por cada hora', 'por hora', '/hora', 'c/u', 'cada una', 'x hora']) {
+    for (const sufijo of ['la hora', 'por cada hora', 'por hora', '/hora', '/ hora', 'c/ hora', 'c/u', 'c/ u', 'cada una', 'x hora']) {
       expect(() => interpretarSolicitudNatural(`${P} por 10 horas a $30000 ${sufijo}`), sufijo).toThrow(/tarifa/i);
     }
     expect(() => interpretarSolicitudNatural(`${P} por 10 horas a $30000/hora`)).toThrow(/tarifa/i);
