@@ -2,7 +2,8 @@
 // Worker único que reemplaza a Supabase en modo nube:
 //   GET  /aprobar             — enlace de aprobación remota: muestra la factura y el botón (ex Edge Function `aprobar`)
 //   POST /aprobar             — confirma la aprobación (lo envía el botón; abrir el enlace no aprueba)
-//   POST /telegram-webhook    — bot de Telegram /factura (ex Edge Function `telegram-webhook`)
+//   POST /telegram-webhook    — bot de Telegram (ex Edge Function `telegram-webhook`)
+//   GET/POST /whatsapp-webhook — WhatsApp Cloud API de Meta (verificación + mensajes firmados)
 //   /api/*                    — API privada del agente (Bearer AGENT_API_TOKEN):
 //       POST /api/query                 consulta parametrizada contra D1
 //       POST /api/crear-factura         ex RPC crear_factura (atómica)
@@ -48,6 +49,11 @@ export interface Env {
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
+  /** WhatsApp (Meta Cloud API): verificación del webhook, firma de cada POST y envío de respuestas. */
+  WHATSAPP_VERIFY_TOKEN?: string;
+  WHATSAPP_APP_SECRET?: string;
+  WHATSAPP_TOKEN?: string;
+  WHATSAPP_PHONE_ID?: string;
 }
 
 // ---------------------------------------------------------------- utilidades
@@ -89,6 +95,8 @@ interface DatosToken {
   facturaId: string;
   payloadHash: string;
   expiraEn: string;
+  /** A quién se le envió el enlace; obligatorio cuando la empresa tiene aprobadores configurados. */
+  usuarioId?: number;
 }
 
 function aBase64Url(bytes: ArrayBuffer): string {
@@ -153,17 +161,50 @@ async function leerToken(req: Request): Promise<string> {
   return new URL(req.url).searchParams.get('token') ?? '';
 }
 
-/** Todo lo que puede estar mal con un enlace, sin escribir nada. Devuelve los datos del token si está todo bien. */
-async function validarAprobacion(env: Env, token: string): Promise<DatosToken | Response> {
+const NO_AUTORIZADO = (): Response =>
+  html(
+    'No autorizado',
+    '<h1 class="err">Este enlace no puede aprobar esta factura</h1>' +
+      '<p>Solo un aprobador vigente de la empresa emisora puede aprobarla. Si debería ser usted, pida a CTA que revise su membresía.</p>',
+    403,
+  );
+
+/**
+ * Quién puede aprobar la factura de una empresa.
+ * - Un token con usuario exige que ese usuario sea aprobador de la empresa y
+ *   siga activo: desactivarlo invalida sus enlaces, aunque fuera el único.
+ * - Un token sin usuario (el del operador) solo vale si la empresa no tiene
+ *   NINGÚN aprobador configurado, activo o no: es el modo de un solo emisor
+ *   de CTA, y la misma regla la aplica `notify` al decidir a quién escribir.
+ * - Sin empresa no hay a quién preguntar: se rechaza.
+ */
+async function actorAutorizado(env: Env, empresaId: string | null, usuarioId: number | undefined): Promise<string | Response> {
+  if (!empresaId) return NO_AUTORIZADO();
+  const aprobadores = await env.DB.prepare(
+    `SELECT m.usuario_id, u.activo FROM membresias m JOIN usuarios u ON u.id = m.usuario_id
+     WHERE m.empresa_id = ? AND m.rol = 'APROBADOR'`,
+  ).bind(empresaId).all<{ usuario_id: number; activo: number }>();
+  if (usuarioId !== undefined) {
+    const propio = aprobadores.results.find((a) => a.usuario_id === usuarioId);
+    return propio && propio.activo === 1 ? `usuario:${usuarioId}` : NO_AUTORIZADO();
+  }
+  return aprobadores.results.length === 0 ? 'aprobacion-remota' : NO_AUTORIZADO();
+}
+
+/** Todo lo que puede estar mal con un enlace, sin escribir nada. Devuelve los datos del token y el actor si está todo bien. */
+async function validarAprobacion(env: Env, token: string): Promise<{ datos: DatosToken; actor: string } | Response> {
   let datos: DatosToken;
   try {
     datos = await verificarToken(token, env.APPROVAL_SECRET);
   } catch (e) {
     return html('Enlace inválido', `<h1 class="err">Enlace inválido</h1><p>${escaparHtml((e as Error).message)}.</p>`, 400);
   }
-  const fila = await env.DB.prepare('SELECT estado, payload_hash FROM invoice_runs WHERE factura_id = ?')
+  // La empresa sale de la columna o, en filas anteriores a la 0003, del payload.
+  const fila = await env.DB.prepare(
+    "SELECT estado, payload_hash, COALESCE(empresa_id, json_extract(payload_json, '$.empresa_id')) AS empresa_id FROM invoice_runs WHERE factura_id = ?",
+  )
     .bind(datos.facturaId)
-    .first<{ estado: string; payload_hash: string }>();
+    .first<{ estado: string; payload_hash: string; empresa_id: string | null }>();
   if (!fila) return html('No encontrada', '<h1 class="err">Factura no encontrada</h1>', 404);
   if (fila.estado !== 'PENDIENTE_APROBACION') {
     return html(
@@ -179,7 +220,9 @@ async function validarAprobacion(env: Env, token: string): Promise<DatosToken | 
       409,
     );
   }
-  return datos;
+  const actor = await actorAutorizado(env, fila.empresa_id, datos.usuarioId);
+  if (actor instanceof Response) return actor;
+  return { datos, actor };
 }
 
 // Abrir el enlace no aprueba. El canal de correo está expuesto a escáneres que
@@ -199,12 +242,12 @@ function paginaDeConfirmacion(datos: DatosToken, token: string): Response {
   );
 }
 
-async function registrarAprobacion(env: Env, datos: DatosToken): Promise<Response> {
+async function registrarAprobacion(env: Env, datos: DatosToken, actor: string): Promise<Response> {
   await env.DB.prepare(
     `INSERT INTO approvals (factura_id, actor, payload_hash, aprobado_en) VALUES (?, ?, ?, ?)
      ON CONFLICT(factura_id) DO UPDATE SET actor = excluded.actor, payload_hash = excluded.payload_hash, aprobado_en = excluded.aprobado_en`,
   )
-    .bind(datos.facturaId, 'aprobacion-remota', datos.payloadHash, ahoraIso())
+    .bind(datos.facturaId, actor, datos.payloadHash, ahoraIso())
     .run();
   return html(
     'Factura aprobada',
@@ -220,9 +263,9 @@ async function aprobar(req: Request, env: Env): Promise<Response> {
   }
   if (!env.APPROVAL_SECRET) return html('Configuración', '<h1 class="err">Falta APPROVAL_SECRET en el Worker</h1>', 500);
   const token = await leerToken(req);
-  const datos = await validarAprobacion(env, token);
-  if (datos instanceof Response) return datos;
-  return req.method === 'GET' ? paginaDeConfirmacion(datos, token) : registrarAprobacion(env, datos);
+  const validado = await validarAprobacion(env, token);
+  if (validado instanceof Response) return validado;
+  return req.method === 'GET' ? paginaDeConfirmacion(validado.datos, token) : registrarAprobacion(env, validado.datos, validado.actor);
 }
 
 // ---------------------------------------------------------------- /telegram-webhook
@@ -265,6 +308,61 @@ function esSolicitud(texto: string): boolean {
   return COMANDOS.some((c) => texto.startsWith(c)) || /factur/i.test(texto);
 }
 
+type Remitente = { tipo: 'usuario'; id: number; empresas: string[] } | { tipo: 'operador' } | null;
+
+/**
+ * Quién escribe: un usuario de la plataforma (con sus empresas SOLICITANTE),
+ * el chat de arranque del operador (sin usuario, empresa sin fijar: vale con
+ * un solo emisor), o nadie conocido (se ignora en silencio, sin filtrar nada).
+ */
+async function resolverRemitente(env: Env, canal: 'telegram' | 'whatsapp', identificador: string): Promise<Remitente> {
+  const columna = canal === 'telegram' ? 'telegram_chat_id' : 'whatsapp_phone';
+  const usuario = await env.DB.prepare(`SELECT id FROM usuarios WHERE ${columna} = ? AND activo = 1`).bind(identificador).first<{ id: number }>();
+  if (usuario) {
+    const r = await env.DB.prepare("SELECT empresa_id FROM membresias WHERE usuario_id = ? AND rol = 'SOLICITANTE' ORDER BY empresa_id")
+      .bind(usuario.id).all<{ empresa_id: string }>();
+    return { tipo: 'usuario', id: usuario.id, empresas: r.results.map((x) => x.empresa_id) };
+  }
+  if (canal === 'telegram' && env.TELEGRAM_CHAT_ID && identificador === env.TELEGRAM_CHAT_ID) return { tipo: 'operador' };
+  return null;
+}
+
+/**
+ * Para qué empresa es el mensaje. Con una sola, esa. Con varias, la que se
+ * nombre en el texto (EMP-002, en cualquier parte); ninguna o más de una es
+ * ambiguo y se pide aclarar en vez de adivinar.
+ */
+export function elegirEmpresa(texto: string, empresas: string[]): { empresa: string; texto: string } | { error: string } {
+  const escapar = (id: string) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // El selector se quita del mensaje para que lo que sigue se interprete tal
+  // cual ("EMP-002: /factura …", "… para EMP-002"); el id queda en empresa_id.
+  const sinSelector = (id: string): string =>
+    texto
+      .replace(new RegExp(`^\\s*@?${escapar(id)}\\s*[:\\-–]?\\s*`, 'i'), '')
+      .replace(new RegExp(`\\s*(?:\\b(?:para|empresa)\\s+)?@?${escapar(id)}\\s*$`, 'i'), '')
+      .trim();
+  if (empresas.length === 1) return { empresa: empresas[0] as string, texto: sinSelector(empresas[0] as string) };
+  const nombradas = empresas.filter((id) => new RegExp(`(^|[^A-Za-z0-9_-])${escapar(id)}(?![A-Za-z0-9_-])`, 'i').test(texto));
+  if (nombradas.length === 1) return { empresa: nombradas[0] as string, texto: sinSelector(nombradas[0] as string) };
+  const lista = empresas.join(', ');
+  if (nombradas.length > 1) return { error: `Nombra una sola empresa en el mensaje (${lista}).` };
+  return { error: `Pides facturas para varias empresas (${lista}). Indica para cuál es, por ejemplo: "${empresas[0]}: factura al rut …".` };
+}
+
+interface SolicitudEncolable {
+  canal: 'telegram' | 'whatsapp';
+  identificador: string;
+  texto: string;
+  usuarioId: number | null;
+  empresaId: string | null;
+}
+
+async function encolarSolicitud(env: Env, s: SolicitudEncolable): Promise<void> {
+  await env.DB.prepare('INSERT INTO solicitudes_facturas (chat_id, texto, canal, usuario_id, empresa_id) VALUES (?, ?, ?, ?, ?)')
+    .bind(s.identificador, s.texto, s.canal, s.usuarioId, s.empresaId)
+    .run();
+}
+
 async function responderTelegram(env: Env, chatId: string, texto: string): Promise<void> {
   if (!env.TELEGRAM_BOT_TOKEN) return;
   await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
@@ -272,6 +370,61 @@ async function responderTelegram(env: Env, chatId: string, texto: string): Promi
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ chat_id: chatId, text: texto }),
   }).catch(() => undefined);
+}
+
+type Responder = (texto: string) => Promise<void>;
+
+/**
+ * Núcleo común de Telegram y WhatsApp: quién escribe, para qué empresa, y
+ * encolar o explicar. El Worker nunca interpreta la solicitud; eso lo hace el
+ * agente, probado en frío.
+ */
+async function atenderMensaje(env: Env, canal: 'telegram' | 'whatsapp', identificador: string, texto: string, responder: Responder): Promise<void> {
+  // Remitentes desconocidos se ignoran en silencio (sin filtrar información).
+  const remitente = await resolverRemitente(env, canal, identificador);
+  if (!remitente) return;
+
+  if (esSolicitud(texto)) {
+    let usuarioId: number | null = null;
+    let empresaId: string | null = null;
+    let textoSolicitud = texto;
+    if (remitente.tipo === 'usuario') {
+      usuarioId = remitente.id;
+      if (remitente.empresas.length === 0) {
+        await responder('No tienes empresas asignadas para pedir facturas. Pide a CTA que te agregue como SOLICITANTE.');
+        return;
+      }
+      const eleccion = elegirEmpresa(texto, remitente.empresas);
+      if ('error' in eleccion) {
+        await responder(eleccion.error);
+        return;
+      }
+      empresaId = eleccion.empresa;
+      textoSolicitud = eleccion.texto;
+    }
+    try {
+      await encolarSolicitud(env, { canal, identificador, texto: textoSolicitud, usuarioId, empresaId });
+      await responder(
+        textoSolicitud.startsWith('/cliente-nuevo')
+          ? 'Solicitud recibida ✓\n\nEl agente dará de alta al cliente en el próximo ciclo (máximo 30 minutos) ' +
+            'y te confirmará con qué código facturarle. Esto no emite ninguna factura.'
+          : 'Solicitud recibida ✓\n\nEl agente la validará en el próximo ciclo (máximo 30 minutos) y enviará ' +
+            'el resumen de la factura con su enlace de aprobación. Nada se emite sin aprobación.',
+      );
+    } catch (e) {
+      // El detalle (mensaje crudo de D1) va al log del Worker, no al chat:
+      // describe el esquema y la infraestructura, y al usuario no le sirve.
+      console.error(`${canal}-webhook: no se pudo registrar la solicitud`, (e as Error).message);
+      await responder('⚠️ No pude registrar la solicitud. Inténtalo de nuevo en unos minutos; si persiste, avisa a CTA.');
+    }
+    return;
+  }
+
+  if (texto === '/start' || texto === '/ayuda' || texto === '/help') {
+    await responder(AYUDA);
+    return;
+  }
+  await responder(`No entendí ese mensaje.\n\n${AYUDA}`);
 }
 
 async function telegramWebhook(req: Request, env: Env): Promise<Response> {
@@ -291,40 +444,73 @@ async function telegramWebhook(req: Request, env: Env): Promise<Response> {
   }
   const texto = update.message?.text?.trim() ?? '';
   const chatId = String(update.message?.chat?.id ?? '');
-  // Mensajes de chats no autorizados se ignoran en silencio (sin filtrar información).
-  if (!texto || !env.TELEGRAM_CHAT_ID || chatId !== env.TELEGRAM_CHAT_ID) return new Response('ok');
+  if (!texto || !chatId) return new Response('ok');
+  await atenderMensaje(env, 'telegram', chatId, texto, (t) => responderTelegram(env, chatId, t));
+  return new Response('ok');
+}
 
-  if (esSolicitud(texto)) {
-    try {
-      await env.DB.prepare("INSERT INTO solicitudes_facturas (chat_id, texto, canal) VALUES (?, ?, 'telegram')").bind(chatId, texto).run();
-      await responderTelegram(
-        env,
-        chatId,
-        texto.startsWith('/cliente-nuevo')
-          ? 'Solicitud recibida ✓\n\nEl agente dará de alta al cliente en el próximo ciclo (máximo 30 minutos) ' +
-            'y te confirmará con qué código facturarle. Esto no emite ninguna factura.'
-          : 'Solicitud recibida ✓\n\nEl agente la validará en el próximo ciclo (máximo 30 minutos) y te enviará ' +
-            'el resumen de la factura con su enlace de aprobación. Nada se emite sin tu aprobación.',
-      );
-    } catch (e) {
-      // El detalle (mensaje crudo de D1) va al log del Worker, no al chat:
-      // describe el esquema y la infraestructura, y al operador no le sirve.
-      console.error('telegram-webhook: no se pudo registrar la solicitud', (e as Error).message);
-      await responderTelegram(
-        env,
-        chatId,
-        '⚠️ No pude registrar la solicitud. Inténtalo de nuevo en unos minutos; si persiste, revisa el log del Worker.',
-      );
+// ---------------------------------------------------------------- /whatsapp-webhook (Meta Cloud API)
+
+async function responderWhatsApp(env: Env, numero: string, texto: string): Promise<void> {
+  if (!env.WHATSAPP_TOKEN || !env.WHATSAPP_PHONE_ID) return;
+  await fetch(`https://graph.facebook.com/v20.0/${env.WHATSAPP_PHONE_ID}/messages`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.WHATSAPP_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messaging_product: 'whatsapp', to: numero, type: 'text', text: { body: texto } }),
+  }).catch(() => undefined);
+}
+
+/** Meta firma el cuerpo crudo con el secreto de la app: `X-Hub-Signature-256: sha256=<hex>`. */
+async function firmaValida(env: Env, cuerpo: string, cabecera: string | null): Promise<boolean> {
+  if (!env.WHATSAPP_APP_SECRET || !cabecera?.startsWith('sha256=')) return false;
+  const clave = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.WHATSAPP_APP_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const firma = await crypto.subtle.sign('HMAC', clave, new TextEncoder().encode(cuerpo));
+  const hex = [...new Uint8Array(firma)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return igualesTiempoConstante(hex, cabecera.slice('sha256='.length).toLowerCase());
+}
+
+interface MensajeWhatsApp {
+  from?: string;
+  type?: string;
+  text?: { body?: string };
+}
+
+function mensajesDe(cuerpo: unknown): MensajeWhatsApp[] {
+  const entradas = (cuerpo as { entry?: { changes?: { value?: { messages?: MensajeWhatsApp[] } }[] }[] })?.entry ?? [];
+  return entradas.flatMap((e) => (e.changes ?? []).flatMap((c) => c.value?.messages ?? []));
+}
+
+async function whatsappWebhook(req: Request, env: Env): Promise<Response> {
+  if (req.method === 'GET') {
+    const url = new URL(req.url);
+    const ok =
+      url.searchParams.get('hub.mode') === 'subscribe' &&
+      !!env.WHATSAPP_VERIFY_TOKEN &&
+      igualesTiempoConstante(url.searchParams.get('hub.verify_token') ?? '', env.WHATSAPP_VERIFY_TOKEN);
+    return ok ? new Response(url.searchParams.get('hub.challenge') ?? '', { status: 200 }) : new Response('no autorizado', { status: 403 });
+  }
+  if (req.method !== 'POST') return new Response('ok');
+  const cuerpo = await req.text();
+  if (!(await firmaValida(env, cuerpo, req.headers.get('x-hub-signature-256')))) {
+    return new Response('no autorizado', { status: 401 });
+  }
+  let datos: unknown;
+  try {
+    datos = JSON.parse(cuerpo);
+  } catch {
+    return new Response('ok');
+  }
+  // Meta reintenta ante no-200: las notificaciones de estado y lo que no sea texto se aceptan igual.
+  for (const m of mensajesDe(datos)) {
+    const numero = m.from?.replace(/\D/g, '') ?? '';
+    if (!numero) continue;
+    const responder: Responder = (t) => responderWhatsApp(env, numero, t);
+    if (m.type !== 'text' || !m.text?.body?.trim()) {
+      if (await resolverRemitente(env, 'whatsapp', numero)) await responder('Solo entiendo mensajes de texto: escríbeme la factura que necesitas.');
+      continue;
     }
-    return new Response('ok');
+    await atenderMensaje(env, 'whatsapp', numero, m.text.body.trim(), responder);
   }
-
-  if (texto === '/start' || texto === '/ayuda' || texto === '/help') {
-    await responderTelegram(env, chatId, AYUDA);
-    return new Response('ok');
-  }
-
-  await responderTelegram(env, chatId, `No entendí ese mensaje.\n\n${AYUDA}`);
   return new Response('ok');
 }
 
@@ -489,6 +675,7 @@ export default {
     const ruta = new URL(req.url).pathname.replace(/\/+$/, '') || '/';
     if (ruta === '/aprobar') return aprobar(req, env);
     if (ruta === '/telegram-webhook') return telegramWebhook(req, env);
+  if (ruta === '/whatsapp-webhook') return whatsappWebhook(req, env);
     if (ruta.startsWith('/api/')) return api(req, env, ruta);
     return new Response('agente-factura-sii', { status: 404 });
   },

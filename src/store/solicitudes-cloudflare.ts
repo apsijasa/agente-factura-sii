@@ -9,7 +9,7 @@ export class SolicitudesCloudflare implements RepoSolicitudes {
 
   async pendientes(): Promise<SolicitudFactura[]> {
     const { results } = await this.api.query<SolicitudFactura>(
-      "SELECT id, chat_id, texto, empresa_id FROM solicitudes_facturas WHERE estado = 'NUEVA' ORDER BY id",
+      "SELECT id, chat_id, texto, empresa_id, canal FROM solicitudes_facturas WHERE estado = 'NUEVA' ORDER BY id",
     );
     return results;
   }

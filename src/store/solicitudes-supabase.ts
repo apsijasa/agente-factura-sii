@@ -9,6 +9,8 @@ export interface SolicitudFactura {
   texto: string;
   /** Empresa emisora para la que se pide; null cuando el canal aún no la asocia. */
   empresa_id: string | null;
+  /** Por dónde llegó (telegram, whatsapp, web): decide por dónde se responde. */
+  canal: string;
 }
 
 export interface RepoSolicitudes {
@@ -32,7 +34,7 @@ export class SolicitudesSupabase implements RepoSolicitudes {
       .order('id');
     if (error) this.lanzar('pendientes', error);
     // Supabase (plan B) no tiene la columna empresa_id: una sola empresa.
-    return ((data ?? []) as Omit<SolicitudFactura, 'empresa_id'>[]).map((s) => ({ ...s, empresa_id: null }));
+    return ((data ?? []) as Omit<SolicitudFactura, 'empresa_id' | 'canal'>[]).map((s) => ({ ...s, empresa_id: null, canal: 'telegram' }));
   }
 
   async marcarProcesada(id: number, facturaId: string): Promise<void> {

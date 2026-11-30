@@ -53,6 +53,7 @@ function depsNube(): Dependencias {
     aprobacion: new AprobacionRemota(store),
     pdfs: new AlmacenPdfLocal(mkdtempSync(join(tmpdir(), 'clientes-'))),
     hoy: () => '2026-07-05',
+    extractor: null,
   };
 }
 
@@ -100,6 +101,88 @@ describe('ejecutarNotify', () => {
     const canal: CanalNotificacion = { enviar: vi.fn(async () => undefined) };
     const notificadas = await ejecutarNotify(deps, canal, opcionesNotify);
     expect(notificadas).toEqual([FACTURA]);
+  });
+});
+
+// Multi-emisor: el enlace va a los aprobadores de la empresa de cada factura,
+// cada uno con su token (que lleva su usuario); nunca a un chat global.
+describe('ejecutarNotify por aprobadores de la empresa', () => {
+  const ana = { id: 7, nombre: 'Ana', rut: null, email: null, telegram_chat_id: '777', whatsapp_phone: null, activo: true };
+  const beto = { id: 8, nombre: 'Beto', rut: null, email: 'beto@x.cl', telegram_chat_id: null, whatsapp_phone: null, activo: true };
+
+  function canalConDestinos() {
+    const globales: string[] = [];
+    const porDestino: { destino: unknown; mensaje: string }[] = [];
+    const canal: CanalNotificacion = {
+      enviar: async (m) => void globales.push(m),
+      enviarA: async (destino, mensaje) => void porDestino.push({ destino, mensaje }),
+    };
+    return { canal, globales, porDestino };
+  }
+
+  it('envía un token distinto a cada aprobador, ligado a su usuario, y nada al canal global', async () => {
+    const deps = depsNube();
+    await ejecutarPrepare(deps, '2026-07-05');
+    const { canal, globales, porDestino } = canalConDestinos();
+
+    const notificadas = await ejecutarNotify(deps, canal, { ...opcionesNotify, aprobadoresDe: async (e) => (e === 'E1' ? [ana, beto] : []) });
+
+    expect(notificadas).toEqual([FACTURA]);
+    expect(globales).toEqual([]);
+    expect(porDestino.map((p) => p.destino)).toEqual([
+      { telegram: '777', whatsapp: null, email: null }, { telegram: null, whatsapp: null, email: 'beto@x.cl' },
+    ]);
+    const tokens = porDestino.map((p) => /token=([^\s]+)/.exec(p.mensaje)?.[1] as string);
+    expect(verificarToken(tokens[0]!, SECRETO, new Date('2026-07-05T13:00:00Z')).usuarioId).toBe(7);
+    expect(verificarToken(tokens[1]!, SECRETO, new Date('2026-07-05T13:00:00Z')).usuarioId).toBe(8);
+    expect(porDestino[0]?.mensaje).toContain('Ana');
+  });
+
+  it('una empresa cuyos aprobadores están todos inactivos no recibe enlace: avisa al canal global sin token', async () => {
+    const deps = depsNube();
+    await ejecutarPrepare(deps, '2026-07-05');
+    const { canal, globales, porDestino } = canalConDestinos();
+
+    const notificadas = await ejecutarNotify(deps, canal, { ...opcionesNotify, aprobadoresDe: async () => [{ ...ana, activo: false }] });
+
+    expect(notificadas).toEqual([]);
+    expect(porDestino).toEqual([]);
+    expect(globales).toHaveLength(1);
+    expect(globales[0]).toMatch(/sin aprobadores/i);
+    expect(globales[0]).not.toContain('token=');
+  });
+
+  // CTA hoy: la tabla de usuarios puede estar vacía. Una empresa sin NINGÚN
+  // aprobador configurado sigue recibiendo el enlace por el canal del
+  // operador, igual que antes (y /aprobar lo acepta con la misma regla).
+  it('una empresa sin aprobadores configurados conserva el enlace al canal del operador', async () => {
+    const deps = depsNube();
+    await ejecutarPrepare(deps, '2026-07-05');
+    const { canal, globales, porDestino } = canalConDestinos();
+
+    const notificadas = await ejecutarNotify(deps, canal, { ...opcionesNotify, aprobadoresDe: async () => [] });
+
+    expect(notificadas).toEqual([FACTURA]);
+    expect(porDestino).toEqual([]);
+    expect(globales).toHaveLength(1);
+    const datos = verificarToken(/token=([^\s]+)/.exec(globales[0]!)![1]!, SECRETO, new Date('2026-07-05T13:00:00Z'));
+    expect(datos.usuarioId).toBeUndefined();
+  });
+
+  it('si falla el envío a un aprobador, sigue con los demás y lo registra', async () => {
+    const deps = depsNube();
+    await ejecutarPrepare(deps, '2026-07-05');
+    const enviados: unknown[] = [];
+    const canal: CanalNotificacion = {
+      enviar: async () => undefined,
+      enviarA: async (destino) => {
+        if ((destino as { telegram: string | null }).telegram === '777') throw new Error('chat bloqueado');
+        enviados.push(destino);
+      },
+    };
+    const notificadas = await ejecutarNotify(deps, canal, { ...opcionesNotify, aprobadoresDe: async () => [ana, beto] });
+    expect(notificadas).toEqual([FACTURA]);
+    expect(enviados).toEqual([{ telegram: null, whatsapp: null, email: 'beto@x.cl' }]);
   });
 });
 

@@ -16,6 +16,11 @@ describe('token de aprobación', () => {
     expect(verificado).toEqual(datos);
   });
 
+  it('lleva opcionalmente el usuario al que se envió (para que /aprobar sepa quién aprueba)', () => {
+    const token = crearToken({ ...datos, usuarioId: 7 }, SECRETO);
+    expect(verificarToken(token, SECRETO, new Date('2026-07-25T12:00:00Z'))).toEqual({ ...datos, usuarioId: 7 });
+  });
+
   it('rechaza un token expirado', () => {
     const token = crearToken(datos, SECRETO);
     expect(() => verificarToken(token, SECRETO, new Date('2026-07-27T00:00:00Z'))).toThrow(/expir/i);

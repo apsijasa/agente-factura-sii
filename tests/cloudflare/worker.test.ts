@@ -7,14 +7,17 @@ import { AuditStoreCloudflare } from '../../src/store/audit-store-cloudflare.js'
 import { SolicitudesCloudflare } from '../../src/store/solicitudes-cloudflare.js';
 import { AlmacenPdfR2, PREFIJO_R2, PREFIJO_SUPABASE } from '../../src/services/almacen-pdf.js';
 import { ErrorApiCloudflare } from '../../src/store/api-cloudflare.js';
-import { registrarTransicion } from '../../cloudflare/src/index.js';
+import { elegirEmpresa, registrarTransicion } from '../../cloudflare/src/index.js';
 import { crearCloudflareFalso, TOKEN_PRUEBA } from '../store/cloudflare-falso.js';
 import type { InvoicePayload } from '../../src/domain/tipos.js';
 
 const PDF = Buffer.from('%PDF-1.4\n%%EOF\n');
 
+// Toda factura real lleva empresa_id: sin empresa, /aprobar no tiene a quién
+// preguntar y rechaza (hallazgo de Codex, 30-11-2026).
 const payload = {
   factura_id: 'PUNTUAL:E1:CL1:1',
+  empresa_id: 'E1',
   lineas: [
     { cobro_id: 'C1', descripcion: 'Servicio', moneda: 'CLP', monto_neto_original: 100000, cantidad: 1, precio_unitario_clp: 100000, total_linea_clp: 100000 },
   ],
@@ -141,7 +144,7 @@ describe('Worker /telegram-webhook', () => {
     await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo('/factura intruso', '99') });
     const solicitudes = new SolicitudesCloudflare(cf.api);
     const pendientes = await solicitudes.pendientes();
-    expect(pendientes).toEqual([{ id: 1, chat_id: '42', texto: '/factura CLI-022 250000 Asesoría', empresa_id: null }]);
+    expect(pendientes).toEqual([{ id: 1, chat_id: '42', texto: '/factura CLI-022 250000 Asesoría', empresa_id: null, canal: 'telegram' }]);
     expect(telegram).toHaveBeenCalledTimes(1); // solo responde al chat autorizado
 
     await solicitudes.marcarProcesada(1, 'PUNTUAL:X');
@@ -161,7 +164,7 @@ describe('Worker /telegram-webhook', () => {
     await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo('hola, ¿cómo estás?') });
 
     const pendientes = await new SolicitudesCloudflare(cf.api).pendientes();
-    expect(pendientes).toEqual([{ id: 1, chat_id: '42', texto: frase, empresa_id: null }]);
+    expect(pendientes).toEqual([{ id: 1, chat_id: '42', texto: frase, empresa_id: null, canal: 'telegram' }]);
     const respuestas = telegram.mock.calls.map((c) => JSON.parse((c as unknown as [string, { body: string }])[1].body).text as string);
     expect(respuestas[0]).toContain('Solicitud recibida');
     expect(respuestas[1]).toContain('No entendí');
@@ -189,7 +192,7 @@ describe('Worker /telegram-webhook', () => {
     await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo(alta) });
 
     const pendientes = await new SolicitudesCloudflare(cf.api).pendientes();
-    expect(pendientes).toEqual([{ id: 1, chat_id: '42', texto: alta, empresa_id: null }]);
+    expect(pendientes).toEqual([{ id: 1, chat_id: '42', texto: alta, empresa_id: null, canal: 'telegram' }]);
     // El Worker no interpreta el comando: solo lo encola. Toda la validación
     // (RUT, correo, duplicados) vive en el agente, probada en frío.
     const [, init] = telegram.mock.calls[0] as unknown as [string, { body: string }];
@@ -255,6 +258,143 @@ describe('Worker /api', () => {
     const { store, db } = await facturaPendiente();
     await expect(store.crearFactura(payload, 'hash-2')).rejects.toThrow('ya existe');
     expect(db.prepare('SELECT count(*) n FROM invoice_lines').get()).toEqual({ n: 1 });
+  });
+});
+
+// Multi-emisor: quién escribe decide para qué empresa es la solicitud y quién
+// puede aprobar. El webhook resuelve chat → usuario → empresas (SOLICITANTE);
+// /aprobar exige que el token venga de un APROBADOR de la empresa.
+function sembrarUsuarios(db: import('better-sqlite3').Database) {
+  db.exec(`
+    INSERT INTO empresas (empresa_id, rut, razon_social, email_remitente, email_copia, tipo_venta, tipo_compra) VALUES
+      ('EMP-001', '12345678-5', 'Uno', 'f@1.cl', 'c@1.cl', 'Del Giro', 'Del Giro'),
+      ('EMP-002', '76543210-3', 'Dos', 'f@2.cl', 'c@2.cl', 'Del Giro', 'Del Giro');
+    INSERT INTO usuarios (id, nombre, telegram_chat_id) VALUES (1, 'Ana', '1001'), (2, 'Beto', '1002'), (3, 'Cata', '1003');
+    INSERT INTO membresias (usuario_id, empresa_id, rol) VALUES
+      (1, 'EMP-001', 'SOLICITANTE'), (1, 'EMP-001', 'APROBADOR'),
+      (2, 'EMP-001', 'SOLICITANTE'), (2, 'EMP-002', 'SOLICITANTE'),
+      (3, 'EMP-002', 'APROBADOR');
+  `);
+}
+
+describe('elegirEmpresa', () => {
+  it('con una sola empresa es esa; con varias, la que se nombra en el mensaje; si no, pide aclarar', () => {
+    expect(elegirEmpresa('factura al rut x', ['EMP-001'])).toEqual({ empresa: 'EMP-001', texto: 'factura al rut x' });
+    // El selector se separa del mensaje: lo que sigue se interpreta tal cual (incluido /factura).
+    expect(elegirEmpresa('EMP-002: /factura CLI-022 250000 Asesoría', ['EMP-001', 'EMP-002'])).toEqual({ empresa: 'EMP-002', texto: '/factura CLI-022 250000 Asesoría' });
+    expect(elegirEmpresa('factura al rut x para emp-001', ['EMP-001', 'EMP-002'])).toEqual({ empresa: 'EMP-001', texto: 'factura al rut x' });
+    expect(elegirEmpresa('@EMP-002 factura al rut x', ['EMP-001', 'EMP-002'])).toEqual({ empresa: 'EMP-002', texto: 'factura al rut x' });
+    expect(elegirEmpresa('factura al rut x', ['EMP-001', 'EMP-002'])).toMatchObject({ error: expect.stringMatching(/EMP-001.*EMP-002/) });
+    expect(elegirEmpresa('EMP-001 y EMP-002', ['EMP-001', 'EMP-002'])).toMatchObject({ error: expect.stringMatching(/una sola/i) });
+  });
+});
+
+describe('Worker /telegram-webhook con usuarios', () => {
+  const cuerpo = (texto: string, chat: string) => JSON.stringify({ message: { text: texto, chat: { id: Number(chat) } } });
+  const headers = { 'x-telegram-bot-api-secret-token': 's3' };
+
+  it('un usuario con una empresa encola con su empresa y su usuario', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')));
+    const cf = crearCloudflareFalso({ TELEGRAM_WEBHOOK_SECRET: 's3', TELEGRAM_BOT_TOKEN: 'bot' });
+    sembrarUsuarios(cf.db);
+    await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo('factura al rut 78123456-7 por x por 1000', '1001') });
+    const fila = cf.db.prepare('SELECT empresa_id, usuario_id, canal FROM solicitudes_facturas').get();
+    expect(fila).toEqual({ empresa_id: 'EMP-001', usuario_id: 1, canal: 'telegram' });
+  });
+
+  it('un usuario con dos empresas debe nombrar una; sin nombrarla no se encola y se le explica', async () => {
+    const telegram = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', telegram);
+    const cf = crearCloudflareFalso({ TELEGRAM_WEBHOOK_SECRET: 's3', TELEGRAM_BOT_TOKEN: 'bot' });
+    sembrarUsuarios(cf.db);
+    await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo('factura al rut 78123456-7 por x por 1000', '1002') });
+    expect(cf.db.prepare('SELECT count(*) AS n FROM solicitudes_facturas').get()).toEqual({ n: 0 });
+    const texto = JSON.parse((telegram.mock.calls[0] as unknown as [string, { body: string }])[1].body).text as string;
+    expect(texto).toMatch(/EMP-001.*EMP-002/);
+    await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo('EMP-002: /factura CLI-022 250000 Asesoría', '1002') });
+    expect(cf.db.prepare('SELECT empresa_id, usuario_id, texto FROM solicitudes_facturas').get()).toEqual({ empresa_id: 'EMP-002', usuario_id: 2, texto: '/factura CLI-022 250000 Asesoría' });
+  });
+
+  it('un chat desconocido se ignora en silencio; un aprobador sin rol SOLICITANTE recibe un aviso y no encola', async () => {
+    const telegram = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', telegram);
+    const cf = crearCloudflareFalso({ TELEGRAM_WEBHOOK_SECRET: 's3', TELEGRAM_BOT_TOKEN: 'bot' });
+    sembrarUsuarios(cf.db);
+    await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo('factura por 1000', '9999') });
+    expect(telegram).not.toHaveBeenCalled();
+    await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo('factura por 1000', '1003') });
+    expect(cf.db.prepare('SELECT count(*) AS n FROM solicitudes_facturas').get()).toEqual({ n: 0 });
+    expect(JSON.parse((telegram.mock.calls[0] as unknown as [string, { body: string }])[1].body).text).toMatch(/no tienes empresas/i);
+  });
+
+  it('el chat de arranque (TELEGRAM_CHAT_ID) sigue funcionando sin usuario, con empresa sin fijar', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')));
+    const cf = crearCloudflareFalso({ TELEGRAM_WEBHOOK_SECRET: 's3', TELEGRAM_BOT_TOKEN: 'bot', TELEGRAM_CHAT_ID: '42' });
+    sembrarUsuarios(cf.db);
+    await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo('factura por 1000', '42') });
+    expect(cf.db.prepare('SELECT empresa_id, usuario_id FROM solicitudes_facturas').get()).toEqual({ empresa_id: null, usuario_id: null });
+  });
+});
+
+describe('Worker /aprobar con aprobadores por empresa', () => {
+  async function facturaDe(empresa: string) {
+    const cf = crearCloudflareFalso();
+    sembrarUsuarios(cf.db);
+    const store = new AuditStoreCloudflare(cf.api);
+    const p = { ...payload, factura_id: `PUNTUAL:${empresa}:CL1:1`, empresa_id: empresa } as InvoicePayload;
+    await store.crearFactura(p, 'hash-1');
+    await store.registrarTransicion(p.factura_id, 'PENDIENTE_APROBACION', 'preparación');
+    return { ...cf, store, facturaId: p.factura_id };
+  }
+
+  it('con aprobadores configurados, un token sin usuario o de alguien que no es aprobador de ESA empresa se rechaza (403)', async () => {
+    const { llamarWorker, store, facturaId } = await facturaDe('EMP-002');
+    const sinUsuario = await confirmar(llamarWorker, { facturaId, payloadHash: 'hash-1', expiraEn: enUnaHora() });
+    expect(sinUsuario.status).toBe(403);
+    const aprobadorDeOtra = await confirmar(llamarWorker, { facturaId, payloadHash: 'hash-1', expiraEn: enUnaHora(), usuarioId: 1 } as Datos);
+    expect(aprobadorDeOtra.status).toBe(403);
+    expect(await store.obtenerAprobacion(facturaId)).toBeUndefined();
+  });
+
+  it('el aprobador de la empresa aprueba y queda como actor', async () => {
+    const { llamarWorker, store, facturaId } = await facturaDe('EMP-002');
+    const res = await confirmar(llamarWorker, { facturaId, payloadHash: 'hash-1', expiraEn: enUnaHora(), usuarioId: 3 } as Datos);
+    expect(res.status).toBe(200);
+    expect(await store.obtenerAprobacion(facturaId)).toMatchObject({ actor: 'usuario:3' });
+  });
+
+  // Hallazgos de Codex (30-11-2026): desactivar al último aprobador abría el
+  // camino legado a su propio enlace, y una fila sin empresa_id aceptaba cualquier token.
+  it('un aprobador desactivado no puede aprobar con el enlace que ya tenía, aunque sea el único', async () => {
+    const { llamarWorker, store, facturaId, db } = await facturaDe('EMP-002');
+    db.prepare('UPDATE usuarios SET activo = 0 WHERE id = 3').run();
+    const res = await confirmar(llamarWorker, { facturaId, payloadHash: 'hash-1', expiraEn: enUnaHora(), usuarioId: 3 } as Datos);
+    expect(res.status).toBe(403);
+    const legado = await confirmar(llamarWorker, { facturaId, payloadHash: 'hash-1', expiraEn: enUnaHora() });
+    expect(legado.status).toBe(403);
+    expect(await store.obtenerAprobacion(facturaId)).toBeUndefined();
+  });
+
+  it('una fila sin empresa_id usa la empresa del payload; sin ninguna, se rechaza', async () => {
+    const { llamarWorker, store, facturaId, db } = await facturaDe('EMP-002');
+    db.prepare('UPDATE invoice_runs SET empresa_id = NULL WHERE factura_id = ?').run(facturaId);
+    expect((await confirmar(llamarWorker, { facturaId, payloadHash: 'hash-1', expiraEn: enUnaHora() })).status).toBe(403);
+    expect((await confirmar(llamarWorker, { facturaId, payloadHash: 'hash-1', expiraEn: enUnaHora(), usuarioId: 3 } as Datos)).status).toBe(200);
+    expect(await store.obtenerAprobacion(facturaId)).toMatchObject({ actor: 'usuario:3' });
+    const cf = crearCloudflareFalso();
+    cf.db.prepare("INSERT INTO invoice_runs (factura_id, estado, payload_json, payload_hash) VALUES ('X:1', 'PENDIENTE_APROBACION', '{\"factura_id\":\"X:1\"}', 'h')").run();
+    expect((await confirmar(cf.llamarWorker, { facturaId: 'X:1', payloadHash: 'h', expiraEn: enUnaHora() })).status).toBe(403);
+  });
+
+  it('una empresa sin aprobadores configurados conserva el camino anterior (enlace al chat de CTA)', async () => {
+    const cf = crearCloudflareFalso();
+    const store = new AuditStoreCloudflare(cf.api);
+    const p = { ...payload, factura_id: 'PUNTUAL:EMP-009:CL1:1', empresa_id: 'EMP-009' } as InvoicePayload;
+    await store.crearFactura(p, 'hash-1');
+    await store.registrarTransicion(p.factura_id, 'PENDIENTE_APROBACION', 'preparación');
+    const res = await confirmar(cf.llamarWorker, { facturaId: p.factura_id, payloadHash: 'hash-1', expiraEn: enUnaHora() });
+    expect(res.status).toBe(200);
+    expect(await store.obtenerAprobacion(p.factura_id)).toMatchObject({ actor: 'aprobacion-remota' });
   });
 });
 

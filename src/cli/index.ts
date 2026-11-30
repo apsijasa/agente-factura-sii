@@ -18,6 +18,7 @@ import {
   ejecutarPreviewSii, ejecutarProcesarSolicitudes, ejecutarRetryEmail,
 } from './comandos.js';
 import { ejecutarEmpresaNueva, ejecutarSyncMaestros } from './comandos-maestros.js';
+import { ejecutarMembresia, ejecutarUsuarioNuevo } from './comandos-usuarios.js';
 import { logger } from '../services/logger.js';
 
 const programa = new Command('agente-factura-sii');
@@ -72,6 +73,7 @@ programa
         secreto,
         vigenciaHoras: 48,
         ahora: () => new Date(),
+        aprobadoresDe: entorno.usuarios ? (empresaId) => entorno.usuarios!.aprobadoresDe(empresaId) : undefined,
       });
       console.log(JSON.stringify({ notificadas }, null, 2));
     }, { usaSii: false });
@@ -95,6 +97,7 @@ programa
         secreto,
         vigenciaHoras: 48,
         ahora: () => new Date(),
+        aprobadoresDe: entorno.usuarios ? (empresaId) => entorno.usuarios!.aprobadoresDe(empresaId) : undefined,
       });
       console.log(JSON.stringify({ ...resultado, notificadas }, null, 2));
     }, { usaSii: false });
@@ -219,6 +222,46 @@ programa
           'Antes de emitir por ella: 1) el operador debe quedar como usuario autorizado de esa empresa en el SII; ' +
           '2) prepare una factura y corra `preview-sii` para comprobar que el portal muestra esa empresa.',
       );
+    }, { usaSii: false });
+  });
+
+programa
+  .command('usuario-nuevo')
+  .description('Nube: da de alta un usuario de la plataforma (quien pide o aprueba facturas); exige al menos un canal')
+  .requiredOption('--nombre <texto>')
+  .option('--telegram <chat_id>', 'chat de Telegram (numérico)')
+  .option('--whatsapp <telefono>', 'teléfono en formato internacional, ej. +56 9 1111 2222')
+  .option('--email <correo>')
+  .option('--rut <rut>', 'para cruzar con el panel de Control Contable')
+  .action(async (o: { nombre: string; telegram?: string; whatsapp?: string; email?: string; rut?: string }) => {
+    await conEntorno(false, async (_deps, _repo, entorno) => {
+      if (!entorno.usuarios) throw new Error('usuario-nuevo exige el modo Cloudflare (CF_API_URL + CF_API_TOKEN)');
+      const u = await ejecutarUsuarioNuevo(entorno.usuarios, o);
+      console.log(`Usuario ${u.id} (${u.nombre}) creado. Ahora asígnele empresas con: pnpm agent membresia --usuario ${u.id} --empresa <empresa_id> --roles APROBADOR,SOLICITANTE`);
+    }, { usaSii: false });
+  });
+
+programa
+  .command('membresia')
+  .description('Nube: asigna a un usuario una empresa con sus roles (SOLICITANTE pide facturas; APROBADOR recibe el enlace y aprueba)')
+  .requiredOption('--usuario <id>')
+  .requiredOption('--empresa <empresa_id>')
+  .requiredOption('--roles <lista>', 'separados por coma: APROBADOR,SOLICITANTE')
+  .action(async (o: { usuario: string; empresa: string; roles: string }) => {
+    await conEntorno(false, async (_deps, _repo, entorno) => {
+      if (!entorno.usuarios) throw new Error('membresia exige el modo Cloudflare (CF_API_URL + CF_API_TOKEN)');
+      await ejecutarMembresia(entorno.usuarios, { usuarioId: Number(o.usuario), empresaId: o.empresa, roles: o.roles.split(',') });
+      console.log(`Usuario ${o.usuario}: ${o.roles} en ${o.empresa}.`);
+    }, { usaSii: false });
+  });
+
+programa
+  .command('usuarios')
+  .description('Nube: lista los usuarios de la plataforma con sus empresas y roles')
+  .action(async () => {
+    await conEntorno(false, async (_deps, _repo, entorno) => {
+      if (!entorno.usuarios) throw new Error('usuarios exige el modo Cloudflare (CF_API_URL + CF_API_TOKEN)');
+      console.log(JSON.stringify(await entorno.usuarios.listarUsuarios(), null, 2));
     }, { usaSii: false });
   });
 

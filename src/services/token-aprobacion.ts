@@ -12,6 +12,8 @@ export interface DatosToken {
   facturaId: string;
   payloadHash: string;
   expiraEn: string; // ISO-8601
+  /** A quién se le envió el enlace; /aprobar exige que sea aprobador de la empresa de la factura. */
+  usuarioId?: number;
 }
 
 function firmar(cuerpo: string, secreto: string): string {

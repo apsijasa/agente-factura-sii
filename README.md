@@ -44,6 +44,9 @@ páginas reales.
 | `pnpm agent test-email [--empresa <id>]` | Correo `[PRUEBA]` desde el alias al buzón principal (verificación del alias) |
 | `pnpm agent sync-maestros` | Nube: copia empresas, clientes y cobros del libro de OneDrive a D1 (idempotente) |
 | `pnpm agent empresa-nueva --id … --rut … --razon-social … --email-remitente … --email-copia …` | Nube: da de alta una empresa emisora en D1 |
+| `pnpm agent usuario-nuevo --nombre … [--telegram id] [--whatsapp fono] [--email …]` | Nube: da de alta a quien pide o aprueba facturas |
+| `pnpm agent membresia --usuario <id> --empresa <id> --roles APROBADOR,SOLICITANTE` | Nube: asigna una empresa y sus roles a un usuario |
+| `pnpm agent usuarios` | Nube: lista usuarios con sus empresas y roles |
 
 Todos se ejecutan desde la carpeta del proyecto. Documentación:
 

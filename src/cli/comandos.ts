@@ -10,8 +10,9 @@ import { EmisionConfirmadaSinPdfError, type ISiiAdapter } from '../adapters/sii/
 import type { MailService } from '../services/correo.js';
 import { resumenAprobacion, type IAprobacion } from '../services/aprobacion.js';
 import { crearToken } from '../services/token-aprobacion.js';
-import type { CanalNotificacion } from '../services/notificador.js';
-import { interpretarSolicitud } from '../services/interprete-natural.js';
+import type { CanalNotificacion, Destino } from '../services/notificador.js';
+import type { Usuario } from '../store/usuarios-d1.js';
+import { interpretarConRespaldo, type ExtractorSolicitud } from '../services/interprete-claude.js';
 import {
   carpetaDesdeRazonSocial,
   parsearSolicitudCliente,
@@ -19,7 +20,7 @@ import {
   siguienteClienteId,
   type SolicitudClienteParseada,
 } from '../services/solicitudes.js';
-import type { RepoSolicitudes } from '../store/solicitudes-supabase.js';
+import type { RepoSolicitudes, SolicitudFactura } from '../store/solicitudes-supabase.js';
 import { periodoDe } from '../domain/fechas.js';
 import type { CobroRecurrente, ReceptorSolicitado } from '../domain/tipos.js';
 import type { GrupoFacturable } from '../domain/agrupacion.js';
@@ -38,6 +39,8 @@ export interface Dependencias {
   aprobacion: IAprobacion;
   pdfs: AlmacenPdf;
   hoy: () => string;
+  /** Respaldo con Claude para frases que las reglas no entienden; null si no hay ANTHROPIC_API_KEY. */
+  extractor: ExtractorSolicitud | null;
 }
 
 /**
@@ -305,6 +308,59 @@ export interface OpcionesNotify {
   secreto: string;
   vigenciaHoras: number;
   ahora: () => Date;
+  /**
+   * Aprobadores de cada empresa (plataforma multi-emisor). Si falta, el
+   * enlace va al canal global del operador, como en el modo de un solo emisor.
+   */
+  aprobadoresDe?: (empresaId: string) => Promise<Usuario[]>;
+}
+
+const destinoDe = (u: Usuario): Destino => ({ telegram: u.telegram_chat_id, whatsapp: u.whatsapp_phone, email: u.email });
+
+function textoAprobacion(payload: InvoicePayload, deps: Dependencias, enlace: string, horas: number, saludo = ''): string {
+  return (
+    `${saludo}${resumenAprobacion(payload, deps.pdfs.rutaPrevista(payload.empresa_id, payload.nombre_carpeta, payload.fecha_emision))}\n\n` +
+    `Para APROBAR la emisión de esta factura abra este enlace y toque el botón:\n${enlace}\n\n` +
+    `Si NO corresponde emitirla, no haga nada: el enlace expira en ${horas} horas y nada se emite sin su aprobación.`
+  );
+}
+
+/**
+ * Envía a cada aprobador ACTIVO de la empresa su propio enlace (el token lleva
+ * su usuario). Si la empresa tiene aprobadores configurados pero ninguno
+ * activo (o el canal no sabe enviar por usuario), el operador recibe un aviso
+ * SIN enlace: nadie puede aprobar por el cliente. Devuelve si al menos un
+ * aprobador lo recibió.
+ */
+async function notificarAprobadores(
+  deps: Dependencias,
+  canal: CanalNotificacion,
+  opciones: OpcionesNotify,
+  payload: InvoicePayload,
+  payloadHash: string,
+  aprobadores: Usuario[],
+): Promise<boolean> {
+  const activos = aprobadores.filter((u) => u.activo);
+  if (activos.length === 0 || !canal.enviarA) {
+    await canal.enviar(
+      `⚠️ La factura ${payload.factura_id} de ${payload.empresa_id} está pendiente de aprobación pero la empresa está ` +
+        'sin aprobadores activos (o el canal no permite envío por usuario). Revise las membresías APROBADOR; sin eso no se emite.',
+    );
+    return false;
+  }
+  const expiraEn = new Date(opciones.ahora().getTime() + opciones.vigenciaHoras * 3_600_000).toISOString();
+  let entregados = 0;
+  for (const u of activos) {
+    const token = crearToken({ facturaId: payload.factura_id, payloadHash, expiraEn, usuarioId: u.id }, opciones.secreto);
+    const mensaje = textoAprobacion(payload, deps, `${opciones.urlAprobacion}?token=${token}`, opciones.vigenciaHoras, `Hola ${u.nombre}:\n\n`);
+    try {
+      await canal.enviarA(destinoDe(u), mensaje);
+      entregados += 1;
+    } catch (error) {
+      logger.warn(`No se pudo notificar al aprobador ${u.id} de ${payload.empresa_id}: ${(error as Error).message}`);
+    }
+  }
+  return entregados > 0;
 }
 
 /**
@@ -325,6 +381,16 @@ export async function ejecutarNotify(
     const aprobacion = await deps.store.obtenerAprobacion(facturaId);
     if (aprobacion && aprobacion.payload_hash === fila.payload_hash) continue;
     const payload = JSON.parse(fila.payload_json) as InvoicePayload;
+    // Misma regla que /aprobar en el Worker: con aprobadores configurados (activos
+    // o no) el enlace es de ellos; sin NINGUNO, la empresa sigue en el modo de un
+    // solo emisor y el enlace va al canal del operador, como siempre.
+    const aprobadores = opciones.aprobadoresDe ? await opciones.aprobadoresDe(payload.empresa_id) : [];
+    if (aprobadores.length > 0) {
+      if (!(await notificarAprobadores(deps, canal, opciones, payload, fila.payload_hash, aprobadores))) continue;
+      logger.info({ facturaId, aprobadores: aprobadores.length }, 'solicitud de aprobación enviada a los aprobadores de la empresa');
+      notificadas.push(facturaId);
+      continue;
+    }
     const expiraEn = new Date(
       opciones.ahora().getTime() + opciones.vigenciaHoras * 3_600_000,
     ).toISOString();
@@ -332,13 +398,7 @@ export async function ejecutarNotify(
       { facturaId, payloadHash: fila.payload_hash, expiraEn },
       opciones.secreto,
     );
-    const mensaje =
-      `${resumenAprobacion(payload, deps.pdfs.rutaPrevista(payload.empresa_id, payload.nombre_carpeta, payload.fecha_emision))}\n\n` +
-      `Para APROBAR la emisión de esta factura abra este enlace y toque el botón:\n` +
-      `${opciones.urlAprobacion}?token=${token}\n\n` +
-      `Si NO corresponde emitirla, no haga nada: el enlace expira en ${opciones.vigenciaHoras} horas ` +
-      `y nada se emite sin su aprobación.`;
-    await canal.enviar(mensaje);
+    await canal.enviar(textoAprobacion(payload, deps, `${opciones.urlAprobacion}?token=${token}`, opciones.vigenciaHoras));
     logger.info({ facturaId }, 'solicitud de aprobación remota enviada');
     notificadas.push(facturaId);
   }
@@ -472,6 +532,27 @@ function empresaDeLaSolicitud(empresas: Empresa[], empresaId: string | null): Em
  * el ciclo mensual RECURRENT del mismo cliente/período. La aprobación y la
  * emisión siguen el mismo camino de siempre; aquí no se emite nada.
  */
+/**
+ * La respuesta vuelve al chat/teléfono de quien escribió; sin envío por
+ * usuario, al canal global; por la web no se responde (el panel muestra el
+ * resultado). Un fallo al responder se registra y NO altera el resultado de
+ * la solicitud ni detiene el lote: comunicar no es procesar.
+ */
+async function responderA(canal: CanalNotificacion, solicitud: SolicitudFactura, mensaje: string): Promise<void> {
+  if (solicitud.canal === 'web') return;
+  try {
+    const destino: Destino = {
+      telegram: solicitud.canal === 'telegram' ? solicitud.chat_id : null,
+      whatsapp: solicitud.canal === 'whatsapp' ? solicitud.chat_id : null,
+      email: null,
+    };
+    if (!canal.enviarA || (!destino.telegram && !destino.whatsapp)) await canal.enviar(mensaje);
+    else await canal.enviarA(destino, mensaje);
+  } catch (error) {
+    logger.warn(`No se pudo responder a la solicitud #${solicitud.id} por ${solicitud.canal}: ${(error as Error).message}`);
+  }
+}
+
 export async function ejecutarProcesarSolicitudes(
   deps: Dependencias,
   solicitudes: RepoSolicitudes,
@@ -496,7 +577,7 @@ export async function ejecutarProcesarSolicitudes(
         const nuevo = await altaClientePuntual(deps, empresa.empresa_id, clientes, parsearSolicitudCliente(solicitud.texto));
         clientes.push(nuevo);
         await solicitudes.marcarProcesada(solicitud.id, `CLIENTE:${nuevo.cliente_id}`);
-        await canal.enviar(
+        await responderA(canal, solicitud,
           `✓ Cliente dado de alta\n\n${nuevo.cliente_id} — ${nuevo.razon_social}\nRUT ${nuevo.rut_cliente}\n` +
             `PDF a ${nuevo.email_facturacion}\n\nSi algo está mal, corrígelo en tblClientes antes de facturar.\n\n` +
             `Para facturarle:\n/factura ${nuevo.cliente_id} <monto neto> <descripción>`,
@@ -505,7 +586,7 @@ export async function ejecutarProcesarSolicitudes(
         resultado.clientesCreados.push(nuevo.cliente_id);
         continue;
       }
-      const parseada = interpretarSolicitud(solicitud.texto);
+      const { solicitud: parseada, interprete } = await interpretarConRespaldo(solicitud.texto, deps.extractor);
       const { cliente, creado } = await resolverOCrearReceptor(deps, empresa.empresa_id, clientes, parseada.receptor);
       if (creado) {
         // En memoria para que una /factura del mismo lote (al mismo RUT) lo vea.
@@ -543,9 +624,8 @@ export async function ejecutarProcesarSolicitudes(
       const uf = parseada.moneda === 'UF' ? await deps.uf.obtenerValorUf(fecha) : null;
       const payload = construirPayload(grupo, empresa, cliente, uf?.valor ?? null);
       await deps.store.crearFactura(payload, hashPayload(payload));
-      const detalle = uf
-        ? `solicitud Telegram #${solicitud.id}; UF ${uf.valor} (${uf.fecha}) de ${uf.url} consultada ${uf.consultadoEn}`
-        : `solicitud Telegram #${solicitud.id}`;
+      const origen = `solicitud ${solicitud.canal} #${solicitud.id} (interpretada por ${interprete})`;
+      const detalle = uf ? `${origen}; UF ${uf.valor} (${uf.fecha}) de ${uf.url} consultada ${uf.consultadoEn}` : origen;
       await deps.store.registrarTransicion(clave, 'PENDIENTE_APROBACION', detalle);
       await deps.maestros.reflejarFactura(filaExcelDesdePayload(payload, 'PENDIENTE_APROBACION'));
       await solicitudes.marcarProcesada(solicitud.id, clave);
@@ -554,7 +634,7 @@ export async function ejecutarProcesarSolicitudes(
     } catch (error) {
       const mensaje = (error as Error).message;
       await solicitudes.marcarRechazada(solicitud.id, mensaje);
-      await canal.enviar(`⚠️ Solicitud rechazada:\n"${solicitud.texto}"\n\n${mensaje}`);
+      await responderA(canal, solicitud, `⚠️ Solicitud rechazada:\n"${solicitud.texto}"\n\n${mensaje}`);
       logger.warn(`Solicitud Telegram #${solicitud.id} rechazada: ${mensaje}`);
       resultado.rechazadas.push(solicitud.id);
     }

@@ -32,9 +32,11 @@ import { FacturasRepository } from '../store/facturas-repository.js';
 import type { IMaestros } from '../store/maestros.js';
 import { MaestrosExcel } from '../store/maestros-excel.js';
 import { MaestrosD1 } from '../store/maestros-d1.js';
+import { UsuariosD1, type RepoUsuarios } from '../store/usuarios-d1.js';
 import { conBloqueo } from './lock.js';
 import type { Dependencias } from './comandos.js';
 import { logger } from '../services/logger.js';
+import { crearExtractorClaude } from '../services/interprete-claude.js';
 
 export const RAIZ = process.cwd();
 
@@ -121,6 +123,8 @@ export interface Entorno {
   excel: ExcelAdapter;
   /** D1 como maestro, solo en modo Cloudflare; lo usan `sync-maestros` y `empresa-nueva`. */
   maestrosD1: MaestrosD1 | null;
+  /** Usuarios y aprobadores por empresa; null fuera de Cloudflare. */
+  usuarios: RepoUsuarios | null;
 }
 
 export async function armarDependencias(): Promise<Entorno> {
@@ -163,6 +167,7 @@ export async function armarDependencias(): Promise<Entorno> {
       ? new SolicitudesSupabase(supabase)
       : null;
   const maestrosD1 = cloudflare ? new MaestrosD1(cloudflare) : null;
+  const usuarios = cloudflare ? new UsuariosD1(cloudflare) : null;
   const maestros: IMaestros =
     origenMaestros(cloudflare !== null) === 'd1' && maestrosD1 ? maestrosD1 : new MaestrosExcel(excel, config.emisores);
   const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -191,10 +196,12 @@ export async function armarDependencias(): Promise<Entorno> {
     aprobacion: new ApprovalService(io, () => new Date(), userInfo().username),
     pdfs,
     hoy: () => new Date().toISOString().slice(0, 10),
+    // Claude solo interpreta frases que las reglas no entienden, y nunca emite.
+    extractor: process.env.ANTHROPIC_API_KEY ? crearExtractorClaude() : null,
   };
   return {
     deps, repo: new FacturasRepository(store, maestros), cuentaSii: CUENTA_OPERADOR, graph, config, rutaDatos, rl, appOnly,
-    supabase, solicitudes, excel, maestrosD1,
+    supabase, solicitudes, excel, maestrosD1, usuarios,
   };
 }
 

@@ -86,12 +86,12 @@ describe('crearNotificador', () => {
       graph,
       'buzon@empresa.cl',
     );
-    expect(canal).toBeInstanceOf(NotificadorTelegram);
+    expect(canal.principal).toBeInstanceOf(NotificadorTelegram);
   });
 
   it('cae a correo si Telegram está incompleto y no hay WhatsApp', () => {
     const canal = crearNotificador({ TELEGRAM_BOT_TOKEN: 't' }, graph, 'buzon@empresa.cl');
-    expect(canal).toBeInstanceOf(NotificadorCorreo);
+    expect(canal.principal).toBeInstanceOf(NotificadorCorreo);
   });
 
   it('elige WhatsApp cuando las tres variables están presentes', () => {
@@ -100,11 +100,42 @@ describe('crearNotificador', () => {
       graph,
       'buzon@empresa.cl',
     );
-    expect(canal).toBeInstanceOf(NotificadorWhatsApp);
+    expect(canal.principal).toBeInstanceOf(NotificadorWhatsApp);
   });
 
   it('cae a correo cuando falta cualquiera de las variables de WhatsApp', () => {
     const canal = crearNotificador({ WHATSAPP_TOKEN: 't' }, graph, 'buzon@empresa.cl');
-    expect(canal).toBeInstanceOf(NotificadorCorreo);
+    expect(canal.principal).toBeInstanceOf(NotificadorCorreo);
+  });
+});
+
+// Multi-emisor: cada aprobador recibe SU enlace por SU canal. El notificador
+// compuesto elige Telegram, WhatsApp o correo según lo que el usuario tenga y
+// lo que el entorno permita; sin canal posible, lanza en vez de callar.
+describe('crearNotificador(...).enviarA', () => {
+  const graph = { solicitar: vi.fn(async () => undefined) } as unknown as IGraphClient;
+
+  it('manda por Telegram al chat del destino, no al chat global', async () => {
+    const fetchFalso = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
+    const canal = crearNotificador({ TELEGRAM_BOT_TOKEN: 't', TELEGRAM_CHAT_ID: '1' }, graph, 'buzon@cta.cl', fetchFalso as unknown as typeof fetch);
+    await canal.enviarA({ telegram: '999', whatsapp: null, email: null }, 'hola');
+    const cuerpo = JSON.parse((fetchFalso.mock.calls[0] as unknown as [string, RequestInit])[1].body as string) as { chat_id: string };
+    expect(cuerpo.chat_id).toBe('999');
+  });
+
+  it('sin Telegram configurado cae a WhatsApp y luego a correo al destino', async () => {
+    const fetchFalso = vi.fn(async () => new Response('{}', { status: 200 }));
+    const canal = crearNotificador({ WHATSAPP_TOKEN: 'w', WHATSAPP_PHONE_ID: 'p', WHATSAPP_TO: '1' }, graph, 'buzon@cta.cl', fetchFalso as unknown as typeof fetch);
+    await canal.enviarA({ telegram: '999', whatsapp: '56911112222', email: null }, 'hola');
+    expect(JSON.parse((fetchFalso.mock.calls[0] as unknown as [string, RequestInit])[1].body as string)).toMatchObject({ to: '56911112222' });
+    await canal.enviarA({ telegram: null, whatsapp: null, email: 'ana@x.cl' }, 'hola');
+    expect(graph.solicitar).toHaveBeenCalledWith('POST', '/users/buzon@cta.cl/sendMail', expect.objectContaining({
+      message: expect.objectContaining({ toRecipients: [{ emailAddress: { address: 'ana@x.cl' } }] }),
+    }));
+  });
+
+  it('sin ningún canal alcanzable lanza con un mensaje claro', async () => {
+    const canal = crearNotificador({ TELEGRAM_BOT_TOKEN: 't', TELEGRAM_CHAT_ID: '1' }, graph, 'buzon@cta.cl', vi.fn() as unknown as typeof fetch);
+    await expect(canal.enviarA({ telegram: null, whatsapp: '569', email: null }, 'hola')).rejects.toThrow(/sin canal/i);
   });
 });

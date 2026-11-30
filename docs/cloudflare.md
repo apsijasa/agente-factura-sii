@@ -136,6 +136,48 @@ Puesta en marcha, una sola vez y en este orden:
    Antes de emitir por ella, el operador debe ser usuario autorizado de esa
    empresa en el SII y un `preview-sii` debe mostrar el formulario con su RUT.
 
+## Usuarios y aprobadores por empresa (desde el 30-11-2026)
+
+Migración `0004_usuarios_membresias.sql`: tablas `usuarios` (nombre, RUT,
+correo, chat de Telegram, teléfono de WhatsApp) y `membresias`
+(`usuario_id`, `empresa_id`, rol `SOLICITANTE` o `APROBADOR`), más
+`usuario_id` en `solicitudes_facturas`.
+
+- **Quién pide**: el webhook resuelve el chat (o el teléfono) a un usuario y
+  a sus empresas `SOLICITANTE`. Con una sola empresa, la solicitud es de esa;
+  con varias, el mensaje tiene que nombrarla (`EMP-002: factura al rut …`) o
+  el bot pide aclarar. Un chat desconocido se ignora en silencio. El chat de
+  `TELEGRAM_CHAT_ID` (el del operador) sigue funcionando sin usuario, con la
+  empresa sin fijar (vale solo mientras haya una empresa activa).
+- **Quién aprueba**: `notify` manda a cada `APROBADOR` de la empresa su propio
+  enlace, por su canal (Telegram, WhatsApp o correo), con su usuario dentro
+  del token. `/aprobar` exige que el token sea de un aprobador **vigente** de
+  la empresa de la factura (desactivarlo invalida sus enlaces, aunque fuera el
+  único) y registra `actor = usuario:<id>`. La regla legada es explícita y la
+  comparten `notify` y `/aprobar`: solo una empresa **sin ningún aprobador
+  configurado** (activo o no) sigue en el modo de un solo emisor, con el
+  enlace al chat del operador. Una empresa con aprobadores todos inactivos no
+  recibe enlace: el operador recibe un aviso sin token. Una factura sin
+  empresa (ni en la columna ni en el payload) no se puede aprobar.
+- **WhatsApp**: `/whatsapp-webhook` (GET de verificación con
+  `WHATSAPP_VERIFY_TOKEN`; POST firmado con `WHATSAPP_APP_SECRET`), mismo
+  núcleo que Telegram resolviendo el teléfono (`usuarios.whatsapp_phone`).
+  Respuestas por la Cloud API con `WHATSAPP_TOKEN` + `WHATSAPP_PHONE_ID`.
+- Las respuestas del agente (rechazos, altas) vuelven al chat o teléfono de
+  quien escribió, no al canal del operador.
+
+Alta de un cliente de CTA, en orden:
+
+```bash
+pnpm agent empresa-nueva --id EMP-002 --rut 76.543.210-3 --razon-social "Segunda SpA" --email-remitente facturas@cta.cl --email-copia copia@segunda.cl
+pnpm agent usuario-nuevo --nombre "Ana Pérez" --telegram 123456789 --email ana@segunda.cl
+pnpm agent membresia --usuario 1 --empresa EMP-002 --roles APROBADOR,SOLICITANTE
+pnpm agent usuarios
+```
+
+El chat de Telegram de un usuario se obtiene pidiéndole que le escriba al bot
+y leyendo `message.chat.id` en el log del Worker, o con `@userinfobot`.
+
 ## Importante: hacer el corte antes del próximo ciclo
 
 D1 tiene una copia de Supabase tomada el 15-10-2026. Los workflows que hoy
