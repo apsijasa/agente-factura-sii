@@ -10,7 +10,7 @@ tributario irreversible**: una vez emitido existe ante el SII y no se borra,
 solo se anula con nota de crédito.
 
 No es un proyecto donde "probar a ver qué pasa". A noviembre de 2026 lleva
-emitidos los folios 35 a 96 contra el portal real.
+emitidos los folios 35 a 97 contra el portal real.
 
 ## Reglas que no se negocian
 

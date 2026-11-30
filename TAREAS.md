@@ -192,11 +192,16 @@ emisión: espera a que termine. Instala wrangler con `npm ci` desde
 `cloudflare/package-lock.json` y corre `wrangler deploy` en `cloudflare/`.
 No aplica migraciones de D1.
 
-**Pendiente del operador:** crear el token en Cloudflare (plantilla *Edit
-Cloudflare Workers*) y guardarlo como secreto `CLOUDFLARE_API_TOKEN`; mientras
-no exista, el workflow termina sin hacer nada.
+**Resuelto el 30-11-2026:** el secreto `CLOUDFLARE_API_TOKEN` existía pero
+con formato inválido (Cloudflare respondía `Invalid format for Authorization
+header [code: 6111]`), así que el workflow fallaba en vez de terminar sin
+ruido. Se creó un token nuevo (plantilla *Edit Cloudflare Workers*, sin
+política de zona, vence en un año) y el workflow desplegó la versión
+`562df196` con la ayuda nueva de `/factura` y la migración 0002. Desde
+entonces el camino normal es Actions → "Desplegar Worker"; ya no hace falta
+`wrangler deploy` a mano.
 
-**Mientras tanto, el 28-10-2026 se desplegó a mano** (`npx wrangler deploy`
+**Antes de eso, el 28-10-2026 se había desplegado a mano** (`npx wrangler deploy`
 desde `cloudflare/`, versión `a4063589`, con el árbol limpio en `main`). El
 Worker en producción ya tiene 2, 3, M3, M4, B1, B5, B3 y `/cliente-nuevo`;
 se verificó leyendo el código desplegado: `COMANDOS` incluye `/cliente-nuevo`.
