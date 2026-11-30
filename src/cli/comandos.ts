@@ -11,10 +11,10 @@ import type { MailService } from '../services/correo.js';
 import { resumenAprobacion, type IAprobacion } from '../services/aprobacion.js';
 import { crearToken } from '../services/token-aprobacion.js';
 import type { CanalNotificacion } from '../services/notificador.js';
+import { interpretarSolicitud } from '../services/interprete-natural.js';
 import {
   carpetaDesdeRazonSocial,
   parsearSolicitudCliente,
-  parsearSolicitudFactura,
   resolverCliente,
   siguienteClienteId,
   type SolicitudClienteParseada,
@@ -388,16 +388,17 @@ async function resolverOCrearReceptor(
   clientes: ClienteValidado[],
   receptor: ReceptorSolicitado,
 ): Promise<{ cliente: ClienteValidado; creado: boolean }> {
+  const conCorreoDelMensaje = (cliente: ClienteValidado): ClienteValidado =>
+    receptor.email ? { ...cliente, email_facturacion: receptor.email } : cliente;
   if (receptor.tipo === 'existente') {
-    return { cliente: resolverCliente(clientes, receptor.clienteTexto), creado: false };
+    return { cliente: conCorreoDelMensaje(resolverCliente(clientes, receptor.clienteTexto)), creado: false };
   }
   const registrado = clientes.find((c) => c.rut_cliente === receptor.rut);
   if (registrado) {
     if (!registrado.activo) {
       throw new Error(`El cliente ${registrado.cliente_id} (${registrado.razon_social}) está inactivo en tblClientes.`);
     }
-    const cliente = receptor.email ? { ...registrado, email_facturacion: receptor.email } : registrado;
-    return { cliente, creado: false };
+    return { cliente: conCorreoDelMensaje(registrado), creado: false };
   }
   if (!receptor.razonSocial) {
     throw new Error(
@@ -422,8 +423,9 @@ async function resolverOCrearReceptor(
 }
 
 /**
- * Facturas puntuales por Telegram: convierte cada solicitud NUEVA en una
- * factura PUNTUAL:<empresa>:<cliente>:<fecha>:<solicitud> en
+ * Facturas puntuales por Telegram: convierte cada solicitud NUEVA (un
+ * `/factura …` o una frase en lenguaje natural) en una factura
+ * PUNTUAL:<empresa>:<cliente>:<fecha>:<solicitud> en
  * PENDIENTE_APROBACION — la clave incluye fecha e id para no chocar jamás con
  * el ciclo mensual RECURRENT del mismo cliente/período. La aprobación y la
  * emisión siguen el mismo camino de siempre; aquí no se emite nada.
@@ -457,7 +459,7 @@ export async function ejecutarProcesarSolicitudes(
         resultado.clientesCreados.push(nuevo.cliente_id);
         continue;
       }
-      const parseada = parsearSolicitudFactura(solicitud.texto);
+      const parseada = interpretarSolicitud(solicitud.texto);
       const { cliente, creado } = await resolverOCrearReceptor(deps, clientes, parseada.receptor);
       if (creado) {
         // En memoria para que una /factura del mismo lote (al mismo RUT) lo vea.

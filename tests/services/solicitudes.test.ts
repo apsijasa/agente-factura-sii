@@ -13,7 +13,7 @@ describe('parsearSolicitudFactura', () => {
   it('parsea el caso simple: cliente, monto CLP entero y glosa', () => {
     const s = parsearSolicitudFactura('/factura CLI-022 250000 Asesoría contable julio');
     expect(s).toEqual({
-      receptor: { tipo: 'existente', clienteTexto: 'CLI-022' },
+      receptor: { tipo: 'existente', clienteTexto: 'CLI-022', email: null },
       moneda: 'CLP',
       monto: 250000,
       glosa: 'Asesoría contable julio',
@@ -33,7 +33,7 @@ describe('parsearSolicitudFactura', () => {
 
   it('acepta el cliente entre comillas (nombres con espacios)', () => {
     const s = parsearSolicitudFactura('/factura "SOCIEDAD PM" 250000 Asesoría del mes');
-    expect(s.receptor).toEqual({ tipo: 'existente', clienteTexto: 'SOCIEDAD PM' });
+    expect(s.receptor).toEqual({ tipo: 'existente', clienteTexto: 'SOCIEDAD PM', email: null });
     expect(s.glosa).toBe('Asesoría del mes');
   });
 
@@ -95,7 +95,7 @@ describe('parsearSolicitudFactura con RUT suelto', () => {
 
   it('un cliente_id o un nombre siguen siendo receptor existente, nunca RUT', () => {
     expect(parsearSolicitudFactura('/factura CLI-022 1000 Algo').receptor.tipo).toBe('existente');
-    expect(parsearSolicitudFactura('/factura "78 SPA" 1000 Algo').receptor).toEqual({ tipo: 'existente', clienteTexto: '78 SPA' });
+    expect(parsearSolicitudFactura('/factura "78 SPA" 1000 Algo').receptor).toEqual({ tipo: 'existente', clienteTexto: '78 SPA', email: null });
   });
 });
 

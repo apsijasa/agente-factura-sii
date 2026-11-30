@@ -98,13 +98,13 @@ export type CanalSolicitud = 'telegram' | 'whatsapp' | 'web';
 /**
  * A quién se le factura en una solicitud puntual. `existente` apunta a un
  * cliente del maestro (por id o fragmento único de razón social); `rut` trae
- * al receptor en el propio mensaje. Correo y razón social son opcionales en el
- * mensaje: si el RUT ya está en el maestro se usan los de ahí (el correo del
- * mensaje solo como destinatario de esa factura), y si no, los dos son
- * obligatorios para darlo de alta.
+ * al receptor en el propio mensaje. El correo, si viene, es el destinatario
+ * solo de esa factura (el maestro no se toca). Para un RUT nuevo, correo y
+ * razón social son obligatorios para darlo de alta; para uno registrado,
+ * salen del maestro cuando faltan.
  */
 export type ReceptorSolicitado =
-  | { tipo: 'existente'; clienteTexto: string }
+  | { tipo: 'existente'; clienteTexto: string; email: string | null }
   | { tipo: 'rut'; rut: string; email: string | null; razonSocial: string | null };
 
 /** Solicitud de factura puntual, independiente del canal que la trajo. */

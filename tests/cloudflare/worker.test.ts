@@ -150,6 +150,23 @@ describe('Worker /telegram-webhook', () => {
     expect(fila).toEqual({ estado: 'PROCESADA', factura_id: 'PUNTUAL:X', canal: 'telegram' });
   });
 
+  it('encola una frase en lenguaje natural que pide una factura y rechaza lo que no habla de facturas', async () => {
+    const telegram = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', telegram);
+    const cf = crearCloudflareFalso({ TELEGRAM_WEBHOOK_SECRET: 's3', TELEGRAM_CHAT_ID: '42', TELEGRAM_BOT_TOKEN: 'bot' });
+    const headers = { 'x-telegram-bot-api-secret-token': 's3' };
+    const frase = 'Factura al rut 78123456-7 por el servicio de asesoría por un monto de 100000 y envíala al correo a@b.cl';
+
+    await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo(frase) });
+    await cf.llamarWorker('https://agente.test/telegram-webhook', { method: 'POST', headers, body: cuerpo('hola, ¿cómo estás?') });
+
+    const pendientes = await new SolicitudesCloudflare(cf.api).pendientes();
+    expect(pendientes).toEqual([{ id: 1, chat_id: '42', texto: frase }]);
+    const respuestas = telegram.mock.calls.map((c) => JSON.parse((c as unknown as [string, { body: string }])[1].body).text as string);
+    expect(respuestas[0]).toContain('Solicitud recibida');
+    expect(respuestas[1]).toContain('No entendí');
+  });
+
   it('la ayuda explica la forma con RUT suelto (factura sin alta previa)', async () => {
     const telegram = vi.fn(async () => new Response('{}'));
     vi.stubGlobal('fetch', telegram);

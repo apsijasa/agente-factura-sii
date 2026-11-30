@@ -133,7 +133,7 @@ export type CobroValidado = z.output<typeof esquemaCobro>;
 export const esquemaSolicitudPuntual = z
   .object({
     receptor: z.discriminatedUnion('tipo', [
-      z.object({ tipo: z.literal('existente'), clienteTexto: idNoVacio }),
+      z.object({ tipo: z.literal('existente'), clienteTexto: idNoVacio, email: correo.nullable() }),
       z.object({
         tipo: z.literal('rut'),
         rut: rutValidado,

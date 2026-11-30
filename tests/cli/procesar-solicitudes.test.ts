@@ -325,3 +325,51 @@ describe('ejecutarProcesarSolicitudes con RUT suelto', () => {
     expect(segunda.destinatarios).toEqual(['pagos@fulano.cl']);
   });
 });
+
+// Los clientes escriben una frase, no un comando: el ciclo acepta texto libre.
+describe('ejecutarProcesarSolicitudes con lenguaje natural', () => {
+  it('convierte una frase en factura igual que /factura', async () => {
+    const deps = depsSolicitudes();
+    const { repo } = repoFalso([
+      { id: 31, chat_id: '1', texto: 'factura al rut 78.264.318-5 por el servicio de reconstrucción año 2024 por un monto de 300000 y envíalo al correo otro@correo.cl' },
+    ]);
+    const { canal } = canalColector();
+
+    const r = await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    const clave = 'PUNTUAL:E1:CLI-022:2026-07-26:31';
+    expect(r.procesadas).toEqual([clave]);
+    const payload = JSON.parse((await deps.store.obtenerFactura(clave))!.payload_json) as {
+      destinatarios: string[]; neto_clp: number; lineas: { descripcion: string }[];
+    };
+    expect(payload.destinatarios).toEqual(['otro@correo.cl']);
+    expect(payload.neto_clp).toBe(300000);
+    expect(payload.lineas[0]?.descripcion).toBe('reconstrucción año 2024');
+  });
+
+  it('"cliente CLI-022 … al correo X" usa ese correo solo para esa factura', async () => {
+    const deps = depsSolicitudes();
+    const { repo } = repoFalso([
+      { id: 33, chat_id: '1', texto: 'factura al cliente CLI-022 por el servicio de asesoría por un monto de 100000 al correo nuevo@ejemplo.cl' },
+    ]);
+    const { canal } = canalColector();
+
+    const r = await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    const payload = JSON.parse((await deps.store.obtenerFactura(r.procesadas[0] as string))!.payload_json) as { destinatarios: string[] };
+    expect(payload.destinatarios).toEqual(['nuevo@ejemplo.cl']);
+    expect(deps.excel.agregarFilaClientes as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
+  });
+
+  it('una frase incompleta se rechaza diciendo qué falta', async () => {
+    const deps = depsSolicitudes();
+    const { repo, rechazadas } = repoFalso([{ id: 32, chat_id: '1', texto: 'necesito una factura por un monto de 100000' }]);
+    const { canal, mensajes } = canalColector();
+
+    const r = await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    expect(r.rechazadas).toEqual([32]);
+    expect(rechazadas[0]?.error).toMatch(/me falta/i);
+    expect(mensajes[0]).toMatch(/rut/i);
+  });
+});

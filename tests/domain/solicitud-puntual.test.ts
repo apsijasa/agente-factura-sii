@@ -9,8 +9,8 @@ const base = { moneda: 'CLP', monto: 250000, glosa: 'Asesoría contable' };
 
 describe('esquemaSolicitudPuntual', () => {
   it('acepta un receptor existente', () => {
-    const s = esquemaSolicitudPuntual.parse({ ...base, receptor: { tipo: 'existente', clienteTexto: 'CLI-022' } });
-    expect(s.receptor).toEqual({ tipo: 'existente', clienteTexto: 'CLI-022' });
+    const s = esquemaSolicitudPuntual.parse({ ...base, receptor: { tipo: 'existente', clienteTexto: 'CLI-022', email: null } });
+    expect(s.receptor).toEqual({ tipo: 'existente', clienteTexto: 'CLI-022', email: null });
   });
 
   it('acepta un receptor por RUT, normalizándolo', () => {
@@ -25,15 +25,15 @@ describe('esquemaSolicitudPuntual', () => {
     const rut = (r: object) => () => esquemaSolicitudPuntual.parse({ ...base, receptor: { tipo: 'rut', email: null, razonSocial: null, ...r } });
     expect(rut({ rut: '78123456-9' })).toThrow(/RUT/);
     expect(rut({ rut: '78123456-7', email: 'no-es-correo' })).toThrow(/orreo/);
-    expect(() => esquemaSolicitudPuntual.parse({ ...base, monto: 2500.5, receptor: { tipo: 'existente', clienteTexto: 'X' } })).toThrow(/entero/);
-    expect(() => esquemaSolicitudPuntual.parse({ ...base, monto: 0, receptor: { tipo: 'existente', clienteTexto: 'X' } })).toThrow();
+    expect(() => esquemaSolicitudPuntual.parse({ ...base, monto: 2500.5, receptor: { tipo: 'existente', clienteTexto: 'X', email: null } })).toThrow(/entero/);
+    expect(() => esquemaSolicitudPuntual.parse({ ...base, monto: 0, receptor: { tipo: 'existente', clienteTexto: 'X', email: null } })).toThrow();
     // Hallazgo de Codex (30-11-2026): .positive() no exige finito, y en UF no hay chequeo de entero.
-    expect(() => esquemaSolicitudPuntual.parse({ ...base, moneda: 'UF', monto: Infinity, receptor: { tipo: 'existente', clienteTexto: 'X' } })).toThrow(/finito/);
-    expect(() => esquemaSolicitudPuntual.parse({ ...base, glosa: 'ab', receptor: { tipo: 'existente', clienteTexto: 'X' } })).toThrow();
+    expect(() => esquemaSolicitudPuntual.parse({ ...base, moneda: 'UF', monto: Infinity, receptor: { tipo: 'existente', clienteTexto: 'X', email: null } })).toThrow(/finito/);
+    expect(() => esquemaSolicitudPuntual.parse({ ...base, glosa: 'ab', receptor: { tipo: 'existente', clienteTexto: 'X', email: null } })).toThrow();
   });
 
   it('en UF admite decimales', () => {
-    const s = esquemaSolicitudPuntual.parse({ ...base, moneda: 'UF', monto: 33.5, receptor: { tipo: 'existente', clienteTexto: 'X' } });
+    const s = esquemaSolicitudPuntual.parse({ ...base, moneda: 'UF', monto: 33.5, receptor: { tipo: 'existente', clienteTexto: 'X', email: null } });
     expect(s.monto).toBe(33.5);
   });
 });

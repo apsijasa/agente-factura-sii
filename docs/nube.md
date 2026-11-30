@@ -145,9 +145,46 @@ errores ruidosos).
 3. Actions → "Emitir aprobadas" → **Run workflow** (o espera al próximo ciclo
    de 30 min). Revisa el resumen del run y el PDF en el bucket.
 
-## Facturas puntuales por Telegram (/factura)
+## Facturas puntuales por Telegram
 
 Para servicios de una sola vez no necesitas tocar el Excel: le escribes al bot.
+
+### Con una frase (lo que usarán los clientes)
+
+Desde el 30-11-2026 el bot entiende una frase, en cualquier orden:
+
+```
+factura al rut 13634130-8 por el servicio de reconstrucción año 2024 por un monto de 300000 y envíalo al correo cromero@alterland.cl
+```
+
+Lee por palabras clave, sin IA (`src/services/interprete-natural.ts`):
+
+- **RUT** y **correo** se reconocen solos, estén donde estén. Sin guion, el
+  RUT solo se acepta pegado a la palabra "rut".
+- **Monto**: el número que sigue a "monto", "valor", "$" o "por", o que lleva
+  "pesos"/"UF" detrás. Entiende "300 mil" y "1,5 millones". **Sin una de esas
+  pistas no toma ningún número** (una glosa puede traer un año): pide el monto.
+  Siempre es el **neto**: "IVA incluido", "con IVA", "bruto" o "total" se
+  rechazan explicando que hay que mandar el neto; dólares y euros también.
+- **Servicio**: lo que sigue a "servicio de", "concepto de" o "por", hasta la
+  siguiente palabra clave.
+- **Razón social** (solo si el RUT es nuevo): después de "a nombre de" o
+  "razón social". Sin comillas. Para un cliente que ya está en el libro basta
+  "cliente CLI-022" en vez del RUT; el correo, si viene, es el destinatario
+  solo de esa factura.
+
+La regla de diseño es **rechazar explicando, nunca adivinar**: dos RUT en el
+mensaje, "cliente X" junto a un RUT, dos montos distintos ("300000, perdón,
+350000"), una tarifa ("$30000 la hora") o un RUT referido ("revisión del rut
+X") se devuelven como ambiguos. Las dos revisiones de Codex del 30-11-2026
+encontraron una docena de lecturas erradas en silencio; cada una tiene su test
+en `tests/services/interprete-natural.test.ts`.
+
+Cualquier mensaje que mencione "factura" se encola; el resto recibe la ayuda.
+Si falta algo, el bot responde qué entendió y qué le falta, con un ejemplo.
+`/factura …` sigue funcionando como forma corta.
+
+### Con el comando /factura
 
 ```
 /factura <cliente> <monto> <descripción>

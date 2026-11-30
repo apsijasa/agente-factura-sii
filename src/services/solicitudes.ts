@@ -70,18 +70,18 @@ function parsearDatosDelRut(rut: string, texto: string): { receptor: ReceptorSol
  */
 function parsearReceptor(texto: string): { receptor: ReceptorSolicitado; resto: string } {
   const comillas = tomarEntreComillas(texto);
-  if (comillas) return { receptor: { tipo: 'existente', clienteTexto: comillas.valor }, resto: comillas.resto };
+  if (comillas) return { receptor: { tipo: 'existente', clienteTexto: comillas.valor, email: null }, resto: comillas.resto };
   const token = tomarToken(texto);
   if (!token.valor) throw new Error(`Falta el cliente.\n${FORMATO}`);
   const rut = normalizarRut(token.valor);
-  if (!rut) return { receptor: { tipo: 'existente', clienteTexto: token.valor }, resto: token.resto };
+  if (!rut) return { receptor: { tipo: 'existente', clienteTexto: token.valor, email: null }, resto: token.resto };
   if (!esRutValido(rut)) {
     throw new Error(`RUT inválido (dígito verificador no calza): "${token.valor}".\n${FORMATO}`);
   }
   return parsearDatosDelRut(rut, token.resto);
 }
 
-function parsearMonto(montoCrudo: string): { moneda: Moneda; monto: number } {
+export function parsearMonto(montoCrudo: string): { moneda: Moneda; monto: number } {
   const esUf = /uf$/i.test(montoCrudo);
   const numeroCrudo = montoCrudo.replace(/uf$/i, '').replace(/^\$/, '');
   let monto: number;
