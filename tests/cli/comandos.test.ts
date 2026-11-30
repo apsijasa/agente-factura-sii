@@ -64,6 +64,7 @@ function dependenciasSimuladas(): DepsPrueba {
     } as never,
     pdfs: new AlmacenPdfLocal(mkdtempSync(join(tmpdir(), 'clientes-'))),
     hoy: () => '2026-07-05',
+    extractor: null,
   };
 }
 

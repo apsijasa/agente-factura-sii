@@ -184,6 +184,31 @@ Cualquier mensaje que mencione "factura" se encola; el resto recibe la ayuda.
 Si falta algo, el bot responde qué entendió y qué le falta, con un ejemplo.
 `/factura …` sigue funcionando como forma corta.
 
+### Por WhatsApp (Meta Cloud API)
+
+Mismo flujo que Telegram: el Worker expone `/whatsapp-webhook`. Meta verifica
+el webhook con `WHATSAPP_VERIFY_TOKEN` (GET) y firma cada POST con el secreto
+de la app (`X-Hub-Signature-256`, verificado contra `WHATSAPP_APP_SECRET`);
+sin firma válida no se acepta nada. El teléfono del remitente se resuelve a un
+usuario de la plataforma (tabla `usuarios`, columna `whatsapp_phone`) y a su
+empresa; un número desconocido se ignora en silencio. Solo se aceptan
+mensajes de texto. Las respuestas del bot salen por la misma Cloud API
+(`WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID` en el Worker). Ojo: fuera de la ventana
+de 24 horas desde el último mensaje del usuario, Meta solo permite plantillas
+aprobadas; el enlace de aprobación llega como texto dentro de esa ventana.
+
+### Respaldo con Claude para frases que las reglas no entienden
+
+Si el lector por palabras clave falla y el runner tiene `ANTHROPIC_API_KEY`,
+el agente le pide a Claude (`claude-opus-5-5`, salida estructurada) que
+EXTRAIGA los campos: RUT, código de cliente, razón social, correo, monto,
+moneda y glosa. Claude no decide nada: cada dato extraído tiene que aparecer
+literalmente en el mensaje (un RUT, un correo o un monto que no estén se
+rechazan), el resultado pasa por el mismo esquema Zod que los demás canales y
+la factura sigue necesitando la aprobación humana. La auditoría registra
+"interpretada por claude" en el evento de creación. Sin clave, el mensaje de
+rechazo es el de las reglas, que dice qué falta.
+
 ### Con el comando /factura
 
 ```

@@ -21,13 +21,13 @@ const filasClientes = [
   { cliente_id: 'CLI-022', razon_social: 'SOCIEDAD PM SPA', nombre_carpeta: 'SOCIEDAD PM', rut_cliente: '78.264.318-5', email_facturacion: 'pm@cliente.cl', giro: 'Servicios', direccion: 'Calle 1', comuna: 'Las Condes', ciudad: 'Santiago', activo: 'TRUE' },
 ];
 
-type SolicitudPrueba = Omit<SolicitudFactura, 'empresa_id'> & { empresa_id?: string | null };
+type SolicitudPrueba = Omit<SolicitudFactura, 'empresa_id' | 'canal'> & { empresa_id?: string | null; canal?: string };
 
 function repoFalso(solicitudes: SolicitudPrueba[]) {
   const procesadas: { id: number; facturaId: string }[] = [];
   const rechazadas: { id: number; error: string }[] = [];
   const repo: RepoSolicitudes = {
-    pendientes: async () => solicitudes.map((s) => ({ empresa_id: null, ...s })),
+    pendientes: async () => solicitudes.map((s) => ({ empresa_id: null, canal: 'telegram', ...s })),
     marcarProcesada: async (id, facturaId) => void procesadas.push({ id, facturaId }),
     marcarRechazada: async (id, error) => void rechazadas.push({ id, error }),
   };
@@ -60,6 +60,7 @@ function depsSolicitudes(empresas = filasEmpresas): DepsPrueba {
     aprobacion: new AprobacionRemota(store),
     pdfs: new AlmacenPdfLocal(mkdtempSync(join(tmpdir(), 'clientes-'))),
     hoy: () => '2026-07-26',
+    extractor: null,
   };
 }
 
@@ -455,5 +456,72 @@ describe('ejecutarProcesarSolicitudes con varias empresas', () => {
     await ejecutarProcesarSolicitudes(deps, repo, canal);
 
     expect(rechazadas[0]?.error).toMatch(/E9/);
+  });
+});
+
+// Multi-emisor: la respuesta (rechazo o confirmación de alta) vuelve al chat
+// de quien escribió, no a un chat global de CTA.
+describe('ejecutarProcesarSolicitudes responde a quien pidió', () => {
+  it('usa enviarA con el chat del solicitante cuando el canal lo permite', async () => {
+    const deps = depsSolicitudes();
+    const { repo } = repoFalso([{ id: 51, chat_id: '4242', texto: 'hola, factura por 100', canal: 'telegram' }]);
+    const porDestino: { destino: unknown; mensaje: string }[] = [];
+    const canal: CanalNotificacion = { enviar: vi.fn(async () => undefined), enviarA: async (destino, mensaje) => void porDestino.push({ destino, mensaje }) };
+
+    await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    expect(canal.enviar).not.toHaveBeenCalled();
+    expect(porDestino[0]?.destino).toEqual({ telegram: '4242', whatsapp: null, email: null });
+    expect(porDestino[0]?.mensaje).toMatch(/rechazada/i);
+  });
+
+  it('si responder falla (bot bloqueado), el lote sigue y el estado de la solicitud no cambia', async () => {
+    const deps = depsSolicitudes();
+    const { repo, procesadas, rechazadas } = repoFalso([
+      { id: 53, chat_id: '1', texto: 'nada que ver' },
+      { id: 54, chat_id: '2', texto: '/cliente-nuevo 78123456-7 a@a.cl Alfa SpA' },
+      { id: 55, chat_id: '3', texto: '/factura CLI-022 1000 Servicio' },
+    ]);
+    const canal: CanalNotificacion = { enviar: vi.fn(async () => undefined), enviarA: async () => { throw new Error('bot bloqueado'); } };
+
+    const r = await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    expect(r.rechazadas).toEqual([53]);
+    expect(r.clientesCreados).toEqual(['CLI-023']);
+    expect(r.procesadas).toEqual(['PUNTUAL:E1:CLI-022:2026-07-26:55']);
+    expect(procesadas.map((p) => p.id)).toEqual([54, 55]);
+    expect(rechazadas.map((p) => p.id)).toEqual([53]);
+  });
+
+  it('con una solicitud de WhatsApp responde al teléfono', async () => {
+    const deps = depsSolicitudes();
+    const { repo } = repoFalso([{ id: 52, chat_id: '56911112222', texto: 'factura por 100', canal: 'whatsapp' }]);
+    const porDestino: unknown[] = [];
+    const canal: CanalNotificacion = { enviar: vi.fn(async () => undefined), enviarA: async (destino) => void porDestino.push(destino) };
+    await ejecutarProcesarSolicitudes(deps, repo, canal);
+    expect(porDestino[0]).toEqual({ telegram: null, whatsapp: '56911112222', email: null });
+  });
+});
+
+// Etapa 3: respaldo con Claude. Un doble del extractor basta para probar el
+// cableado: la frase que las reglas no entienden se convierte en factura y la
+// auditoría dice quién la interpretó.
+describe('ejecutarProcesarSolicitudes con el respaldo de Claude', () => {
+  it('usa el extractor cuando las reglas fallan y lo deja registrado en la auditoría', async () => {
+    const deps = depsSolicitudes();
+    deps.extractor = {
+      extraer: async () => ({
+        es_solicitud_de_factura: true, rut: '78.264.318-5', cliente_codigo: null, razon_social: null, email: null,
+        monto: 300000, moneda: 'CLP', glosa: 'reconstrucción contable',
+      }),
+    };
+    const { repo } = repoFalso([{ id: 61, chat_id: '1', texto: 'me haces la factura de la reconstrucción contable a 78.264.318-5? son 300 lucas' }]);
+    const { canal } = canalColector();
+
+    const r = await ejecutarProcesarSolicitudes(deps, repo, canal);
+
+    expect(r.procesadas).toEqual(['PUNTUAL:E1:CLI-022:2026-07-26:61']);
+    const eventos = await deps.store.obtenerEventos('PUNTUAL:E1:CLI-022:2026-07-26:61');
+    expect(eventos.some((e) => e.detalle.includes('interpretada por claude'))).toBe(true);
   });
 });
